@@ -4,7 +4,7 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688.svg)](https://fastapi.tiangolo.com)
 [![Streamlit Cloud App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://soar-lite-mgbvulxusa6zvepzsjslll.streamlit.app/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Tests Passing](https://img.shields.io/badge/tests-68%20passed-brightgreen.svg)]()
+[![Tests Passing](https://img.shields.io/badge/tests-69%20passed-brightgreen.svg)]()
 
 **SOAR-LITE** is a lightweight, real-world Security Orchestration, Automation, and Response (SOAR) platform designed to monitor and defend the actual physical endpoint it runs on. Every metric, event, vulnerability, and response action operates on **real live system data**—with zero simulation, no mock action handlers, and no hard-coded fake intelligence indicators.
 
@@ -213,7 +213,7 @@ SOAR-LITE/
 │
 ├── streamlit_app.py             # Minimal Read-Only SOC Fleet View for Streamlit Cloud
 │
-└── tests/                       # Complete pytest suite (68 tests)
+└── tests/                       # Complete pytest suite (69 tests)
     ├── test_agent.py            # Local agent sync, keys, and posture tests
     ├── test_api.py              # Approval workflow and containment tests
     ├── test_api_dashboard.py    # Dashboard routes, WebSocket & alert dispatcher tests
@@ -412,7 +412,7 @@ Run the full pytest suite:
 
 Expected output:
 ```text
-======================= 68 passed, 7 warnings in 29.95s =======================
+======================= 69 passed, 7 warnings in 28.00s =======================
 ```
 
 The test suite covers:

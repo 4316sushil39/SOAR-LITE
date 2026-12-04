@@ -171,4 +171,4 @@ It is a real, working cybersecurity tool that defends the physical machine it ru
 > **Answer**: `soar_lite/response/actions.py` calls `is_elevated()`, which checks `ctypes.windll.shell32.IsUserAnAdmin()` on Windows or `os.geteuid() == 0` on Linux. If the process is not elevated, the action is refused with a clear privilege error.
 
 ### Q15: How many automated tests exist and what do they verify?
-> **Answer**: The project contains **68 passing automated pytest tests** covering collectors, database persistence, rule engine matching, CVSS scoring, containment execution, rollback, approval workflows, and Streamlit dashboard rendering.
+> **Answer**: The project contains **69 passing automated pytest tests** covering collectors, database persistence, rule engine matching, CVSS scoring, containment execution, rollback, approval workflows, and Streamlit dashboard rendering.

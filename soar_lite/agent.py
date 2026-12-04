@@ -294,6 +294,22 @@ class SOARAgent:
         # 3. Discovered Vulnerabilities are already persisted by vuln_scanner
         saved_vulns = len(posture["vulnerabilities"])
 
+        # 4. Harmonize final device risk/health score with DeviceRiskScorer so FastAPI and Streamlit match identically
+        try:
+            from .scoring import device_scorer
+            unified = device_scorer.evaluate_device(self.device_id)
+            unified_health = int(unified.get("health_score", posture["health_score"]))
+            unified_risk = int(unified.get("risk_score", posture["risk_score"]))
+            device_record.risk_score = unified_risk
+            device_record.status = DeviceStatus(unified.get("status", dev_status.value))
+            device_record.metadata["health_score"] = unified_health
+            device_record.metadata["risk_level"] = unified.get("risk_level", posture["risk_level"])
+            db_service.save_device(device_record)
+            posture["health_score"] = unified_health
+            posture["risk_score"] = unified_risk
+        except Exception as exc:
+            logger.debug("Notice syncing unified risk score: %s", exc)
+
         db_status = db_service.get_status()
         sync_result = {
             "timestamp": now.isoformat(),

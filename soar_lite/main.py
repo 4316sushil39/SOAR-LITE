@@ -73,18 +73,20 @@ async def on_startup():
         lambda thr: ws_manager.broadcast_threadsafe({"type": "new_threat", "data": thr.model_dump(mode="json")})
     )
 
-    # Initialize collectors and register local device in DB
-    collector_manager.initialize()
-    if not os.getenv("PYTEST_CURRENT_TEST"):
-        collector_manager.start_all()
-        soar_agent.start(background=True)
+    # Initialize collectors and local endpoint agent only when not running as a cloud viewer
+    if not settings.CLOUD_VIEW_ONLY:
+        collector_manager.initialize()
+        if not os.getenv("PYTEST_CURRENT_TEST"):
+            collector_manager.start_all()
+            soar_agent.start(background=True)
 
 
 @app.on_event("shutdown")
 def on_shutdown():
     """Ensure clean shutdown of all background collector threads and observers."""
-    soar_agent.stop()
-    collector_manager.stop_all()
+    if not settings.CLOUD_VIEW_ONLY:
+        soar_agent.stop()
+        collector_manager.stop_all()
 
 
 @app.get("/health", tags=["system"])
@@ -95,7 +97,8 @@ def health() -> dict[str, Any]:
         "status": "ok",
         "database": db_info.get("engine"),
         "database_connected": db_info.get("connected"),
-        "network_containment": "active",
+        "cloud_view_only": settings.CLOUD_VIEW_ONLY,
+        "network_containment": "cloud_queued" if settings.CLOUD_VIEW_ONLY else "active",
         "webhook_alerts": bool(settings.ALERT_WEBHOOK_URL),
     }
 

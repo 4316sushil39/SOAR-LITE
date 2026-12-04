@@ -44,17 +44,21 @@ class PlaybookRejectRequest(BaseModel):
 @router.get("/api/status", tags=["dashboard"])
 def get_dashboard_status() -> dict[str, Any]:
     """Return consolidated telemetry, device health score, and counter metrics."""
-    device_id = settings.get_device_id()
-    eval_res = device_scorer.evaluate_device(device_id)
-
-    threats = db_service.list_threats(device_id=device_id, status="active")
-    events = db_service.list_events(device_id=device_id, limit=1)
-    vulns = db_service.list_vulnerabilities(device_id=device_id, status="open")
     devices = db_service.list_devices()
+    if settings.CLOUD_VIEW_ONLY and devices:
+        device_id = devices[0].device_id
+        hostname = devices[0].hostname
+    else:
+        device_id = settings.get_device_id()
+        hostname = socket.gethostname()
+
+    eval_res = device_scorer.evaluate_device(device_id, persist=not settings.CLOUD_VIEW_ONLY)
+    threats = db_service.list_threats(device_id=device_id, status="active")
+    vulns = db_service.list_vulnerabilities(device_id=device_id, status="open")
 
     return {
         "device_id": device_id,
-        "hostname": socket.gethostname(),
+        "hostname": hostname,
         "risk_score": eval_res.get("risk_score", 0),
         "health_score": eval_res.get("health_score", 100),
         "risk_level": eval_res.get("risk_level", "Low"),
@@ -63,7 +67,8 @@ def get_dashboard_status() -> dict[str, Any]:
         "vulnerabilities_count": len(vulns),
         "events_count": len(db_service.list_events(limit=500)),
         "devices_count": len(devices),
-        "collectors": collector_manager.get_status().get("collectors", {}),
+        "cloud_view_only": settings.CLOUD_VIEW_ONLY,
+        "collectors": {} if settings.CLOUD_VIEW_ONLY else collector_manager.get_status().get("collectors", {}),
     }
 
 
@@ -159,6 +164,11 @@ def list_discovered_vulnerabilities(
 @router.post("/api/scan/vulnerabilities", tags=["vulnerabilities"])
 def trigger_vulnerability_scan() -> dict[str, Any]:
     """Execute live vulnerability scan across local software inventory and OS posture."""
+    if settings.CLOUD_VIEW_ONLY:
+        raise HTTPException(
+            status_code=400,
+            detail="Vulnerability scans inspect physical endpoint software locally. Run scan from the local endpoint (127.0.0.1:8000).",
+        )
     device_id = settings.get_device_id()
     findings = vuln_scanner.run_full_scan(device_id=device_id)
     eval_res = device_scorer.evaluate_device(device_id)
@@ -225,6 +235,11 @@ def get_agent_status() -> dict[str, Any]:
 @router.post("/api/agent/sync", tags=["agent"])
 def trigger_agent_sync() -> dict[str, Any]:
     """Manually trigger immediate local telemetry sync to Supabase Cloud."""
+    if settings.CLOUD_VIEW_ONLY:
+        raise HTTPException(
+            status_code=400,
+            detail="Telemetry push runs on the local physical endpoint via run_soar.py or run_agent.py.",
+        )
     return soar_agent.run_once()
 
 

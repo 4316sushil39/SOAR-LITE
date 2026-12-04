@@ -382,6 +382,10 @@ async function triggerVulnScan() {
   try {
     const res = await fetch("/api/scan/vulnerabilities", { method: "POST" });
     const data = await res.json();
+    if (!res.ok) {
+      alert(data.detail || `Scan failed (${res.status})`);
+      return;
+    }
     alert(`Scan completed! Discovered ${data.count} vulnerability issues.`);
     fetchFullState();
   } catch (err) {

@@ -237,3 +237,69 @@ def test_api_dismiss_threat_and_reject_playbook(client):
     assert reject_resp.status_code == 200
     assert reject_resp.json()["status"] == "rejected"
     assert reject_resp.json()["execution_result"]["reason"] == "Protected by Windows Firewall"
+
+
+def test_api_cloud_view_only_reads_supabase(client):
+    """Test CLOUD_VIEW_ONLY mode reads devices/threats from Supabase and guards local-only scans."""
+    test_client, db = client
+    now_iso = "2026-12-04T10:00:00+00:00"
+    mock_sb = MagicMock()
+
+    def _table(name):
+        tbl = MagicMock()
+        tbl.select.return_value = tbl
+        tbl.eq.return_value = tbl
+        tbl.order.return_value = tbl
+        tbl.limit.return_value = tbl
+        if name == "soar_devices":
+            tbl.execute.return_value = MagicMock(
+                data=[{
+                    "device_id": "cloud-laptop-01",
+                    "hostname": "CLOUD-DEMO-HOST",
+                    "ip_address": "10.0.0.5",
+                    "mac_address": "aa:bb:cc:dd:ee:ff",
+                    "os_type": "windows",
+                    "os_version": "Windows 10",
+                    "status": "online",
+                    "risk_score": 25,
+                    "last_seen": now_iso,
+                    "created_at": now_iso,
+                    "metadata": {"health_score": 75},
+                }]
+            )
+        elif name == "soar_threats":
+            tbl.execute.return_value = MagicMock(
+                data=[{
+                    "threat_id": "thr-cloud-1",
+                    "device_id": "cloud-laptop-01",
+                    "title": "Exposed Test Port",
+                    "category": "Network Exposure",
+                    "severity": "medium",
+                    "numeric_score": 5.0,
+                    "status": "active",
+                    "mitre_technique": "T1021",
+                    "target": "0.0.0.0:135",
+                    "evidence": {},
+                    "created_at": now_iso,
+                }]
+            )
+        else:
+            tbl.execute.return_value = MagicMock(data=[])
+        return tbl
+
+    mock_sb.table.side_effect = _table
+
+    with patch.object(settings, "CLOUD_VIEW_ONLY", True), \
+         patch.object(db, "using_supabase", True), \
+         patch.object(db, "supabase_client", mock_sb), \
+         patch("soar_lite.api.routes.db_service", db), \
+         patch("soar_lite.scoring.device_score.db_service", db):
+        status_resp = test_client.get("/api/status")
+        assert status_resp.status_code == 200
+        sdata = status_resp.json()
+        assert sdata["cloud_view_only"] is True
+        assert sdata["hostname"] == "CLOUD-DEMO-HOST"
+        assert sdata["active_threats"] == 1
+
+        scan_resp = test_client.post("/api/scan/vulnerabilities")
+        assert scan_resp.status_code == 400

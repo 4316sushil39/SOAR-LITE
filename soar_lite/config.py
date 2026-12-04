@@ -64,6 +64,7 @@ class Settings:
     DEVICE_ID: str = os.getenv("DEVICE_ID", "").strip()
     DEVICE_API_KEY: str = os.getenv("DEVICE_API_KEY", "").strip()
     CLOUD_SYNC_INTERVAL: int = int(os.getenv("CLOUD_SYNC_INTERVAL", "15"))
+    CLOUD_VIEW_ONLY: bool = os.getenv("CLOUD_VIEW_ONLY", "").strip().lower() in ("1", "true", "yes")
 
     # Path to YAML config
     CONFIG_YAML_PATH: Path = Path(__file__).resolve().parent.parent / "config.yaml"
@@ -121,6 +122,7 @@ class Settings:
         cls.DEVICE_ID = os.getenv("DEVICE_ID", "").strip()
         cls.DEVICE_API_KEY = os.getenv("DEVICE_API_KEY", "").strip()
         cls.CLOUD_SYNC_INTERVAL = int(os.getenv("CLOUD_SYNC_INTERVAL", "15"))
+        cls.CLOUD_VIEW_ONLY = os.getenv("CLOUD_VIEW_ONLY", "").strip().lower() in ("1", "true", "yes")
         cls.load_yaml()
 
     @classmethod

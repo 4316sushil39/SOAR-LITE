@@ -142,3 +142,19 @@ def test_device_risk_scoring_and_status(isolated_db):
     after_resolve = DeviceRiskScorer.evaluate_device("dev-score-test")
     assert after_resolve["risk_score"] < comp_eval["risk_score"]
     assert after_resolve["health_score"] > comp_eval["health_score"]
+
+    # 4. Vulnerability risk is capped at 35 so multiple minor CVEs do not inflate into Critical threat territory
+    for i in range(6):
+        isolated_db.save_vulnerability(
+            VulnerabilityRecord(
+                vuln_id=f"vuln-cap-{i}",
+                device_id="dev-score-test",
+                cve_id=f"CVE-2026-000{i}",
+                title=f"Medium App Vuln {i}",
+                cvss_score=7.5,
+                severity=ThreatSeverity.HIGH,
+            )
+        )
+    capped_eval = DeviceRiskScorer.evaluate_device("dev-score-test")
+    assert capped_eval["risk_score"] == 35
+    assert capped_eval["health_score"] == 65

@@ -587,8 +587,38 @@ class DatabaseService:
                         self.fleet_tables_ready = False
                     logger.debug("Failed saving device to Supabase: %s", exc)
 
+    def _use_cloud_reads(self) -> bool:
+        """Return True when queries should read directly from Supabase Cloud."""
+        return bool(settings.CLOUD_VIEW_ONLY and self.using_supabase and self.supabase_client)
+
+    def _cloud_read_rows(
+        self,
+        table: str,
+        filters: dict[str, Any] | None = None,
+        order_col: str | None = None,
+        desc: bool = True,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Query rows from Supabase PostgreSQL for cloud-hosted dashboard views."""
+        query = self.supabase_client.table(table).select("*")
+        for col, val in (filters or {}).items():
+            query = query.eq(col, val)
+        if order_col:
+            query = query.order(order_col, desc=desc)
+        if limit is not None:
+            query = query.limit(limit)
+        res = query.execute()
+        data = getattr(res, "data", None)
+        return list(data) if isinstance(data, list) else []
+
     def get_device(self, device_id: str) -> DeviceRecord | None:
         """Fetch device by ID."""
+        if self._use_cloud_reads():
+            try:
+                rows = self._cloud_read_rows("soar_devices", filters={"device_id": device_id}, limit=1)
+                return self._record_to_device(rows[0]) if rows else None
+            except Exception as exc:
+                logger.debug("Cloud get_device failed, falling back to SQLite: %s", exc)
         with sqlite3.connect(settings.SQLITE_DB_PATH) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
@@ -600,6 +630,12 @@ class DatabaseService:
 
     def list_devices(self) -> list[DeviceRecord]:
         """List all monitored devices."""
+        if self._use_cloud_reads():
+            try:
+                rows = self._cloud_read_rows("soar_devices", order_col="last_seen", desc=True)
+                return [self._record_to_device(row) for row in rows]
+            except Exception as exc:
+                logger.debug("Cloud list_devices failed, falling back to SQLite: %s", exc)
         with sqlite3.connect(settings.SQLITE_DB_PATH) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
@@ -608,7 +644,7 @@ class DatabaseService:
             return [self._record_to_device(dict(row)) for row in rows]
 
     def update_device_risk(self, device_id: str, risk_score: int, status: DeviceStatus | None = None) -> None:
-        """Update device risk score and optional status."""
+        """Update device risk score and optional status across local and cloud stores."""
         now_str = datetime.now(timezone.utc).isoformat()
         with sqlite3.connect(settings.SQLITE_DB_PATH) as conn:
             cursor = conn.cursor()
@@ -623,6 +659,15 @@ class DatabaseService:
                     (risk_score, now_str, device_id),
                 )
             conn.commit()
+
+        if self.using_supabase and self.supabase_client and getattr(self, "fleet_tables_ready", False):
+            try:
+                patch_data: dict[str, Any] = {"risk_score": risk_score, "last_seen": now_str}
+                if status is not None:
+                    patch_data["status"] = status.value
+                self.supabase_client.table("soar_devices").update(patch_data).eq("device_id", device_id).execute()
+            except Exception as exc:
+                logger.debug("Failed updating device risk in Supabase: %s", exc)
 
     # -------------------------------------------------------------------------
     # Events Telemetry Persistence
@@ -667,6 +712,13 @@ class DatabaseService:
 
     def list_events(self, device_id: str | None = None, limit: int = 100) -> list[SecurityEventRecord]:
         """Fetch recent events in reverse chronological order."""
+        if self._use_cloud_reads():
+            try:
+                filters = {"device_id": device_id} if device_id else None
+                rows = self._cloud_read_rows("soar_events", filters=filters, order_col="timestamp", desc=True, limit=limit)
+                return [self._record_to_event(row) for row in rows]
+            except Exception as exc:
+                logger.debug("Cloud list_events failed, falling back to SQLite: %s", exc)
         with sqlite3.connect(settings.SQLITE_DB_PATH) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
@@ -767,6 +819,12 @@ class DatabaseService:
 
     def get_threat(self, threat_id: str) -> ThreatRecord | None:
         """Fetch threat by ID."""
+        if self._use_cloud_reads():
+            try:
+                rows = self._cloud_read_rows("soar_threats", filters={"threat_id": threat_id}, limit=1)
+                return self._record_to_threat(rows[0]) if rows else None
+            except Exception as exc:
+                logger.debug("Cloud get_threat failed, falling back to SQLite: %s", exc)
         with sqlite3.connect(settings.SQLITE_DB_PATH) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
@@ -780,6 +838,17 @@ class DatabaseService:
         self, device_id: str | None = None, status: str | None = None, limit: int = 100
     ) -> list[ThreatRecord]:
         """List threats with optional filters."""
+        if self._use_cloud_reads():
+            try:
+                filters: dict[str, Any] = {}
+                if device_id:
+                    filters["device_id"] = device_id
+                if status:
+                    filters["status"] = status.lower()
+                rows = self._cloud_read_rows("soar_threats", filters=filters, order_col="created_at", desc=True, limit=limit)
+                return [self._record_to_threat(row) for row in rows]
+            except Exception as exc:
+                logger.debug("Cloud list_threats failed, falling back to SQLite: %s", exc)
         with sqlite3.connect(settings.SQLITE_DB_PATH) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
@@ -799,13 +868,23 @@ class DatabaseService:
 
     def list_suppressed_threat_pairs(self, device_id: str) -> set[tuple[str, str]]:
         """Return (title, target) pairs already dismissed or contained for this device."""
+        pairs: set[tuple[str, str]] = set()
         with sqlite3.connect(settings.SQLITE_DB_PATH) as conn:
             cursor = conn.cursor()
             cursor.execute(
                 "SELECT title, target FROM soar_threats WHERE device_id = ? AND status IN ('false_positive', 'contained')",
                 (device_id,),
             )
-            return {(str(row[0]), str(row[1])) for row in cursor.fetchall()}
+            pairs.update((str(row[0]), str(row[1])) for row in cursor.fetchall())
+
+        if self.using_supabase and self.supabase_client and getattr(self, "fleet_tables_ready", False):
+            try:
+                for st_val in (ThreatStatus.FALSE_POSITIVE.value, ThreatStatus.CONTAINED.value):
+                    rows = self._cloud_read_rows("soar_threats", filters={"device_id": device_id, "status": st_val})
+                    pairs.update((str(row["title"]), str(row["target"])) for row in rows)
+            except Exception as exc:
+                logger.debug("Failed syncing suppressed threats from Supabase: %s", exc)
+        return pairs
 
     def update_threat_status(
         self, threat_id: str, status: ThreatStatus, resolved_at: datetime | None = None
@@ -971,6 +1050,17 @@ class DatabaseService:
         self, device_id: str | None = None, status: str | None = None, limit: int = 100
     ) -> list[VulnerabilityRecord]:
         """List vulnerabilities with optional filters."""
+        if self._use_cloud_reads():
+            try:
+                filters: dict[str, Any] = {}
+                if device_id:
+                    filters["device_id"] = device_id
+                if status:
+                    filters["status"] = status.lower()
+                rows = self._cloud_read_rows("soar_vulnerabilities", filters=filters, order_col="cvss_score", desc=True, limit=limit)
+                return [self._record_to_vuln(row) for row in rows]
+            except Exception as exc:
+                logger.debug("Cloud list_vulnerabilities failed, falling back to SQLite: %s", exc)
         with sqlite3.connect(settings.SQLITE_DB_PATH) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
@@ -1045,6 +1135,12 @@ class DatabaseService:
 
     def get_playbook_run(self, run_id: str) -> PlaybookRunRecord | None:
         """Fetch playbook run by ID."""
+        if self._use_cloud_reads():
+            try:
+                rows = self._cloud_read_rows("soar_playbook_runs", filters={"run_id": run_id}, limit=1)
+                return self._record_to_playbook_run(rows[0]) if rows else None
+            except Exception as exc:
+                logger.debug("Cloud get_playbook_run failed, falling back to SQLite: %s", exc)
         with sqlite3.connect(settings.SQLITE_DB_PATH) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
@@ -1056,6 +1152,12 @@ class DatabaseService:
 
     def list_playbook_runs(self, limit: int = 50) -> list[PlaybookRunRecord]:
         """List playbook runs in reverse chronological order."""
+        if self._use_cloud_reads():
+            try:
+                rows = self._cloud_read_rows("soar_playbook_runs", order_col="created_at", desc=True, limit=limit)
+                return [self._record_to_playbook_run(row) for row in rows]
+            except Exception as exc:
+                logger.debug("Cloud list_playbook_runs failed, falling back to SQLite: %s", exc)
         with sqlite3.connect(settings.SQLITE_DB_PATH) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
