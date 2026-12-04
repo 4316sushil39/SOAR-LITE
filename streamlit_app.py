@@ -16,7 +16,7 @@ import streamlit as st
 
 # Configure page settings
 st.set_page_config(
-    page_title="SOAR-LITE | Read-Only SOC Fleet View",
+    page_title="SOAR-LITE | Security Orchestration Automated Response",
     page_icon="🛡️",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -215,7 +215,7 @@ if selected_device != "All Monitored Endpoints":
     filtered_vulns = [v for v in vulns if v.get("device_id") == selected_device]
 
 # --- Header ---
-st.title("🛡️ Fleet Security & Containment Monitor")
+st.title("🛡️ Security Orchestration Automated Response")
 st.caption("Live, real-time read-only endpoint telemetry synchronized from monitored host devices.")
 
 # Metrics Summary Bar
