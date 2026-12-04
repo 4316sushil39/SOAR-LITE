@@ -105,9 +105,27 @@ def test_host_isolation_and_rollback_mocked_subprocess():
         res = engine.execute_host_isolation("192.168.1.55")
         assert "rule_name" in res
         assert "SOAR_LITE_ISOLATION" in res["rule_name"]
+        assert res["status"] == "executed"
 
         rollback_res = engine.rollback_host_isolation("192.168.1.55", res)
         assert rollback_res["status"] == "rolled_back"
+
+
+def test_host_isolation_local_port_target():
+    """Verify local listening port target creates an inbound localport block rule rather than invalid remoteip."""
+    engine = NetworkContainmentEngine()
+    engine.is_windows = True
+    engine.is_linux = False
+    with patch("subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(returncode=0, stdout="Ok.")
+        res = engine.execute_host_isolation("0.0.0.0:135")
+        assert res["status"] == "executed"
+        cmd_called = mock_run.call_args[0][0]
+        assert "localport=135" in cmd_called
+        assert not any("remoteip=0.0.0.0:135" in arg for arg in cmd_called)
+
+        rb = engine.rollback_host_isolation("0.0.0.0:135", res)
+        assert rb["status"] == "rolled_back"
 
 
 def test_domain_block_and_rollback():

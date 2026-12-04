@@ -12,6 +12,7 @@ from typing import Any
 
 from ..models import ThreatSeverity
 from .base import BaseCollector
+from .firewall import get_firewall_blocked_inbound_ports
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +139,7 @@ class SystemCollector(BaseCollector):
     def _check_listening_ports(self) -> None:
         """Scan active listening sockets and flag exposed high-risk network services."""
         current_listening: set[int] = set()
+        candidates: list[tuple[int, str, str]] = []
         try:
             res = subprocess.run(["netstat", "-ano"], capture_output=True, text=True, timeout=5)
             if res.returncode == 0:
@@ -164,25 +166,31 @@ class SystemCollector(BaseCollector):
                                     or local_addr.startswith(":::")
                                 )
 
-                                # If high risk port is publicly bound and newly discovered
+                                # Deduplicate IPv4/IPv6 binds for the same port
                                 if port in HIGH_RISK_PORTS and is_public_bind and port not in self._known_ports:
                                     self._known_ports.add(port)
-                                    svc_name = HIGH_RISK_PORTS[port]
-                                    sev = ThreatSeverity.CRITICAL if port in (23, 445, 3389) else ThreatSeverity.HIGH
-                                    self.emit_event(
-                                        source="system",
-                                        event_type="high_risk_port_listening",
-                                        severity=sev,
-                                        payload={
-                                            "port": port,
-                                            "service": svc_name,
-                                            "local_address": f"0.0.0.0:{port}",
-                                            "pid": pid,
-                                            "message": f"High-risk service {svc_name} (Port {port}) is exposed on all network interfaces!",
-                                        },
-                                    )
+                                    candidates.append((port, HIGH_RISK_PORTS[port], pid))
         except Exception as exc:
             logger.debug("Failed querying netstat: %s", exc)
+
+        if candidates:
+            fw_blocked = get_firewall_blocked_inbound_ports() if self.is_windows else set()
+            for port, svc_name, pid in candidates:
+                if port in fw_blocked:
+                    continue
+                sev = ThreatSeverity.CRITICAL if port in (23, 445, 3389) else ThreatSeverity.HIGH
+                self.emit_event(
+                    source="system",
+                    event_type="high_risk_port_listening",
+                    severity=sev,
+                    payload={
+                        "port": port,
+                        "service": svc_name,
+                        "local_address": f"0.0.0.0:{port}",
+                        "pid": pid,
+                        "message": f"High-risk service {svc_name} (Port {port}) is exposed on all network interfaces!",
+                    },
+                )
 
         self._known_ports = current_listening
 

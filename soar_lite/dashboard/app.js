@@ -140,15 +140,26 @@ function renderThreats(threats) {
         <td><b>${t.numeric_score || 'N/A'}</b></td>
         <td><small style="color:var(--text-muted);">${escapeHtml(t.mitre_technique || 'N/A')}</small></td>
         <td>
-          <button
-            class="btn btn-sm btn-danger"
-            data-playbook="${escapeHtml(playbook)}"
-            data-target="${escapeHtml(t.target)}"
-            data-threat-id="${escapeHtml(t.threat_id)}"
-            onclick="triggerPlaybook(this.dataset.playbook, this.dataset.target, this.dataset.threatId)"
-          >
-            ⚡ Queue Containment (${escapeHtml(playbook)})
-          </button>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button
+              class="btn btn-sm btn-danger"
+              data-playbook="${escapeHtml(playbook)}"
+              data-target="${escapeHtml(t.target)}"
+              data-threat-id="${escapeHtml(t.threat_id)}"
+              onclick="triggerPlaybook(this.dataset.playbook, this.dataset.target, this.dataset.threatId)"
+            >
+              ⚡ Queue Containment (${escapeHtml(playbook)})
+            </button>
+            <button
+              class="btn btn-sm"
+              data-threat-id="${escapeHtml(t.threat_id)}"
+              data-title="${escapeHtml(t.title)}"
+              onclick="dismissThreat(this.dataset.threatId, this.dataset.title)"
+              title="Acknowledge or dismiss firewall-protected/false-positive finding"
+            >
+              ✕ Dismiss
+            </button>
+          </div>
         </td>
       </tr>
     `;
@@ -223,17 +234,28 @@ function renderPlaybooks(runs) {
   tbody.innerHTML = runs.map(r => {
     const isPending = r.status === "pending_approval" || r.status === "pending_human_approval";
     const isExecuted = r.status === "executed" || r.status === "executed_real";
+    const resultMsg = r.execution_result?.error || r.execution_result?.reason || "";
+    const statusColor = r.status === "failed" ? "#f87171" : isExecuted ? "#22c55e" : r.status === "rejected" ? "#facc15" : "";
+    const msgColor = r.status === "failed" ? "#f87171" : "#94a3b8";
     return `
       <tr>
         <td><small class="code-pill">${escapeHtml(r.run_id)}</small></td>
         <td><b>${escapeHtml(r.playbook_name)}</b></td>
         <td><span class="code-pill">${escapeHtml(r.target)}</span></td>
-        <td><span style="color:#22c55e;">Operational</span></td>
-        <td><span class="code-pill">${escapeHtml(r.status)}</span></td>
+        <td><span style="color:#94a3b8;">${r.dry_run ? 'Dry Run' : 'Live OS'}</span></td>
+        <td>
+          <span class="code-pill" ${statusColor ? `style="color:${statusColor};"` : ''}>${escapeHtml(r.status)}</span>
+          ${resultMsg ? `<div style="color:${msgColor}; font-size:0.75rem; margin-top:4px; max-width:260px;">${escapeHtml(resultMsg)}</div>` : ''}
+        </td>
         <td>${escapeHtml(r.executed_by)}</td>
         <td>
-          ${isPending ? `<button class="btn btn-sm btn-primary" onclick="approvePlaybook('${r.run_id}')">✅ Approve & Execute</button>` : ''}
-          ${isExecuted && r.rollback_data?.action ? `<button class="btn btn-sm" onclick="rollbackPlaybook('${r.run_id}')">⏪ Rollback</button>` : ''}
+          ${isPending ? `
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button class="btn btn-sm btn-primary" onclick="approvePlaybook('${escapeHtml(r.run_id)}')">✅ Approve & Execute</button>
+              <button class="btn btn-sm" onclick="rejectPlaybook('${escapeHtml(r.run_id)}')">❌ Reject</button>
+            </div>
+          ` : ''}
+          ${isExecuted && r.rollback_data?.action ? `<button class="btn btn-sm" onclick="rollbackPlaybook('${escapeHtml(r.run_id)}')">⏪ Rollback</button>` : ''}
         </td>
       </tr>
     `;
@@ -287,14 +309,58 @@ async function triggerPlaybook(playbook, target, threatId) {
   }
 }
 
+async function dismissThreat(threatId, title) {
+  if (!confirm(`Dismiss threat '${title}'? Use this for accepted or firewall-protected services.`)) {
+    return;
+  }
+  try {
+    const res = await fetch(`/api/threats/${encodeURIComponent(threatId)}/dismiss`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) {
+      alert(`Dismiss failed: ${data.detail || res.status}`);
+      return;
+    }
+    fetchFullState();
+  } catch (err) {
+    alert("Dismiss failed: " + err);
+  }
+}
+
 async function approvePlaybook(runId) {
   try {
-    const res = await fetch(`/api/playbooks/${runId}/approve`, { method: "POST" });
+    const res = await fetch(`/api/playbooks/${encodeURIComponent(runId)}/approve`, { method: "POST" });
     const data = await res.json();
-    alert(`Approved and executed: ${data.status}`);
+    if (!res.ok) {
+      alert(`Approval error: ${data.detail || res.status}`);
+      return;
+    }
+    if (data.status === "failed") {
+      alert(`Containment execution failed: ${data.execution_result?.error || data.execution_result?.details || "Check privileges"}`);
+    } else {
+      alert(`Approved and executed: ${data.status}`);
+    }
     fetchFullState();
   } catch (err) {
     alert("Approval failed: " + err);
+  }
+}
+
+async function rejectPlaybook(runId) {
+  try {
+    const res = await fetch(`/api/playbooks/${encodeURIComponent(runId)}/reject`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: "Rejected by operator in SOC dashboard." }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      alert(`Rejection error: ${data.detail || res.status}`);
+      return;
+    }
+    alert(`Playbook rejected: ${data.status}`);
+    fetchFullState();
+  } catch (err) {
+    alert("Rejection failed: " + err);
   }
 }
 

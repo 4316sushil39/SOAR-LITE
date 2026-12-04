@@ -99,7 +99,7 @@ class PlaybookEngine:
         # Execute live real containment
         exec_res = self._dispatch_action(pb_enum, target, params=params)
         rollback_data = exec_res.get("rollback_data", {})
-        status = PlaybookRunStatus.EXECUTED if exec_res.get("status") == "executed" else PlaybookRunStatus.FAILED
+        status = PlaybookRunStatus.EXECUTED if exec_res.get("status") in ("executed", "applied") else PlaybookRunStatus.FAILED
 
         record = PlaybookRunRecord(
             run_id=run_id,
@@ -139,7 +139,7 @@ class PlaybookEngine:
         pb_enum = PlaybookName(record.playbook_name)
         exec_res = self._dispatch_action(pb_enum, record.target, params=record.parameters)
         rollback_data = exec_res.get("rollback_data", {})
-        status = PlaybookRunStatus.EXECUTED if exec_res.get("status") == "executed" else PlaybookRunStatus.FAILED
+        status = PlaybookRunStatus.EXECUTED if exec_res.get("status") in ("executed", "applied") else PlaybookRunStatus.FAILED
 
         record.status = status
         record.dry_run = False
@@ -161,6 +161,32 @@ class PlaybookEngine:
             except Exception:
                 pass
 
+        return record
+
+    def reject_playbook(
+        self,
+        run_id: str,
+        rejector: str = "dashboard-operator",
+        reason: str | None = None,
+    ) -> PlaybookRunRecord:
+        """Reject a pending containment playbook without executing OS actions."""
+        record = db_service.get_playbook_run(run_id)
+        if not record:
+            raise ValueError(f"Playbook run '{run_id}' not found.")
+
+        if record.status != PlaybookRunStatus.PENDING_APPROVAL:
+            raise ValueError(f"Playbook run '{run_id}' is not awaiting approval (status: {record.status.value}).")
+
+        record.status = PlaybookRunStatus.REJECTED
+        record.dry_run = False
+        record.executed_by = rejector
+        record.execution_result = {
+            "status": "rejected",
+            "reason": reason or "Rejected by operator in SOC dashboard.",
+        }
+        record.completed_at = datetime.now(timezone.utc)
+        db_service.save_playbook_run(record)
+        logger.info("Rejected playbook '%s' (Run ID: %s) by %s.", record.playbook_name, run_id, rejector)
         return record
 
     def rollback(self, run_id: str) -> dict[str, Any]:

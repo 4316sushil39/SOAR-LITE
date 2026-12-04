@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
+from ..collectors.firewall import get_firewall_blocked_inbound_ports
 from ..config import settings
 from ..models import ThreatSeverity, VulnerabilityRecord
 
@@ -147,7 +148,7 @@ class SystemPostureAuditor:
         return findings
 
     def check_risky_ports(self, device_id: str) -> list[VulnerabilityRecord]:
-        """Check for high-risk ports listening on 0.0.0.0 or [::]."""
+        """Check for high-risk ports listening on 0.0.0.0 or [::] without firewall protection."""
         findings: list[VulnerabilityRecord] = []
         found_ports: set[int] = set()
 
@@ -167,29 +168,33 @@ class SystemPostureAuditor:
                                     or local_addr.startswith("[::]:")
                                     or local_addr.startswith(":::")
                                 )
-                                if port in RISKY_PORTS_CONFIG and is_public and port not in found_ports:
+                                if port in RISKY_PORTS_CONFIG and is_public:
                                     found_ports.add(port)
-                                    cfg = RISKY_PORTS_CONFIG[port]
-                                    findings.append(
-                                        VulnerabilityRecord(
-                                            vuln_id=f"vuln-{uuid4().hex[:8]}",
-                                            device_id=device_id,
-                                            cve_id=cfg["cve"],
-                                            title=f"Insecure Service Exposed: {cfg['service']} (Port {port})",
-                                            software_name=f"{cfg['service']} Service",
-                                            installed_version=f"Port {port}",
-                                            fixed_version="Binding 127.0.0.1 or Firewall Deny",
-                                            cvss_score=cfg["cvss"],
-                                            severity=cfg["severity"],
-                                            description=cfg["desc"],
-                                            status="open",
-                                            detected_at=datetime.now(timezone.utc),
-                                        )
-                                    )
                             except ValueError:
                                 pass
         except Exception as exc:
             logger.debug("Failed checking listening ports: %s", exc)
+
+        if found_ports:
+            fw_blocked = get_firewall_blocked_inbound_ports() if self.is_windows else set()
+            for port in sorted(found_ports - fw_blocked):
+                cfg = RISKY_PORTS_CONFIG[port]
+                findings.append(
+                    VulnerabilityRecord(
+                        vuln_id=f"vuln-{uuid4().hex[:8]}",
+                        device_id=device_id,
+                        cve_id=cfg["cve"],
+                        title=f"Insecure Service Exposed: {cfg['service']} (Port {port})",
+                        software_name=f"{cfg['service']} Service",
+                        installed_version=f"Port {port}",
+                        fixed_version="Binding 127.0.0.1 or Firewall Deny",
+                        cvss_score=cfg["cvss"],
+                        severity=cfg["severity"],
+                        description=cfg["desc"],
+                        status="open",
+                        detected_at=datetime.now(timezone.utc),
+                    )
+                )
 
         return findings
 

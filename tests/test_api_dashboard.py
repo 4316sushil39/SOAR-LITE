@@ -185,3 +185,55 @@ def test_api_ingest_event_endpoint(client):
     # Verify threat was created from rule match
     threats = db.list_threats()
     assert any("Telnet" in t.title for t in threats)
+
+
+def test_api_dismiss_threat_and_reject_playbook(client):
+    """Test dismissing an active threat (persisted across re-saves) and rejecting a pending playbook."""
+    test_client, db = client
+
+    threat = ThreatRecord(
+        threat_id="thr-dismiss-01",
+        device_id="dev-api-test",
+        title="High-Risk Service Exposed: MS-RPC (Port 135)",
+        category="Network Exposure",
+        severity=ThreatSeverity.MEDIUM,
+        numeric_score=5.0,
+        status=ThreatStatus.ACTIVE,
+        target="0.0.0.0:135",
+    )
+    db.save_threat(threat)
+
+    dismiss_resp = test_client.post("/api/threats/thr-dismiss-01/dismiss")
+    assert dismiss_resp.status_code == 200
+    assert dismiss_resp.json()["status"] == "dismissed"
+    assert dismiss_resp.json()["threat_status"] == "false_positive"
+
+    # Dismissed threat stays suppressed when agent emits identical finding again
+    reemitted = ThreatRecord(
+        threat_id="thr-new-duplicate",
+        device_id="dev-api-test",
+        title="High-Risk Service Exposed: MS-RPC (Port 135)",
+        category="Network Exposure",
+        severity=ThreatSeverity.MEDIUM,
+        numeric_score=5.0,
+        status=ThreatStatus.ACTIVE,
+        target="0.0.0.0:135",
+    )
+    db.save_threat(reemitted)
+    assert len([t for t in db.list_threats(device_id="dev-api-test", status="active") if t.target == "0.0.0.0:135"]) == 0
+
+    missing_resp = test_client.post("/api/threats/nonexistent-id/dismiss")
+    assert missing_resp.status_code == 404
+
+    # Queue playbook and reject it without OS execution
+    run_resp = test_client.post(
+        "/api/playbooks/run",
+        json={"playbook": "host_isolation", "target": "0.0.0.0:135", "require_approval": True},
+    )
+    assert run_resp.status_code == 200
+    run_id = run_resp.json()["run_id"]
+
+    reject_resp = test_client.post(f"/api/playbooks/{run_id}/reject", json={"reason": "Protected by Windows Firewall"})
+    assert reject_resp.status_code == 200
+    assert reject_resp.json()["status"] == "rejected"
+    assert reject_resp.json()["execution_result"]["reason"] == "Protected by Windows Firewall"

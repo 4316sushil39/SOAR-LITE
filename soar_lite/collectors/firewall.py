@@ -15,6 +15,105 @@ from .base import BaseCollector
 logger = logging.getLogger(__name__)
 
 
+def _parse_port_tokens(spec: str) -> set[int]:
+    """Parse comma-separated port numbers or small port ranges from netsh output."""
+    ports: set[int] = set()
+    for part in spec.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if token.isdigit():
+            port = int(token)
+            if 1 <= port <= 65535:
+                ports.add(port)
+        elif "-" in token:
+            bounds = token.split("-", 1)
+            if len(bounds) == 2 and bounds[0].strip().isdigit() and bounds[1].strip().isdigit():
+                start, end = int(bounds[0].strip()), int(bounds[1].strip())
+                if 1 <= start <= end <= 65535 and (end - start) <= 1024:
+                    ports.update(range(start, end + 1))
+    return ports
+
+
+def parse_windows_current_profile(output: str) -> tuple[str | None, bool]:
+    """Parse active profile name and state from `netsh advfirewall show currentprofile`."""
+    prof_match = re.search(r"(Domain|Private|Public)\s+Profile\s+Settings:", output, re.IGNORECASE)
+    state_match = re.search(r"\bState\s+(ON|OFF)\b", output, re.IGNORECASE)
+    profile = prof_match.group(1).lower() if prof_match else None
+    is_on = bool(state_match and state_match.group(1).upper() == "ON")
+    return profile, is_on
+
+
+def parse_windows_blocked_inbound_ports(rules_output: str, active_profile: str | None = None) -> set[int]:
+    """Extract local TCP ports covered by enabled inbound Windows Firewall Block rules."""
+    blocked: set[int] = set()
+    target_profile = active_profile.lower() if active_profile else None
+
+    for block in rules_output.split("Rule Name:"):
+        fields: dict[str, str] = {}
+        for line in block.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("---") or ":" not in stripped:
+                continue
+            key, val = stripped.split(":", 1)
+            fields[key.strip().lower()] = val.strip()
+
+        if fields.get("enabled", "").lower() != "yes":
+            continue
+        if fields.get("direction", "").lower() != "in":
+            continue
+        if fields.get("action", "").lower() != "block":
+            continue
+        if fields.get("localip", "any").lower() not in ("any", "*", ""):
+            continue
+        if fields.get("remoteip", "any").lower() not in ("any", "*", ""):
+            continue
+
+        if target_profile:
+            profiles = {p.strip().lower() for p in fields.get("profiles", "").split(",") if p.strip()}
+            if target_profile not in profiles and "any" not in profiles and "all" not in profiles:
+                continue
+
+        proto = fields.get("protocol", "").lower()
+        if proto and proto not in ("tcp", "any"):
+            continue
+
+        blocked.update(_parse_port_tokens(fields.get("localport", "")))
+
+    return blocked
+
+
+def get_firewall_blocked_inbound_ports(timeout: float = 4.0) -> set[int]:
+    """Return local ports explicitly protected by enabled Windows Firewall inbound Block rules."""
+    if platform.system().lower() != "windows":
+        return set()
+    try:
+        prof_res = subprocess.run(
+            ["netsh", "advfirewall", "show", "currentprofile"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        if prof_res.returncode != 0:
+            return set()
+        active_profile, is_on = parse_windows_current_profile(prof_res.stdout)
+        if not active_profile or not is_on:
+            return set()
+
+        rules_res = subprocess.run(
+            ["netsh", "advfirewall", "firewall", "show", "rule", "name=all", "dir=in"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        if rules_res.returncode != 0:
+            return set()
+        return parse_windows_blocked_inbound_ports(rules_res.stdout, active_profile=active_profile)
+    except Exception as exc:
+        logger.debug("Failed inspecting Windows Firewall inbound block rules: %s", exc)
+        return set()
+
+
 class FirewallCollector(BaseCollector):
     """Continuously monitors firewall profile states, rules, and blocked connection events."""
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import os
 import platform
+import re
 import socket
 import subprocess
 from datetime import datetime, timezone
@@ -66,61 +67,88 @@ class NetworkContainmentEngine:
     # -------------------------------------------------------------------------
 
     def execute_host_isolation(self, target: str) -> dict[str, Any]:
-        """Quarantine target host using OS firewall rules while preserving management ports."""
-        rule_name = f"SOAR_LITE_ISOLATION_{target.replace('.', '_')}"
+        """Quarantine target host or block an exposed local listening port via OS firewall rules."""
+        safe_target = re.sub(r"[^A-Za-z0-9_]", "_", target)
+        rule_name = f"SOAR_LITE_ISOLATION_{safe_target}"
         actions_taken = []
-        resolved_ips = self.resolve_target(target) or [target]
-        pre_check = self.ping_check(target)
+
+        # Detect local listening-port targets such as "0.0.0.0:135" or "[::]:445"
+        local_port: str | None = None
+        clean_host = target.strip()
+        if ":" in clean_host and not clean_host.endswith("]"):
+            host_part, port_part = clean_host.rsplit(":", 1)
+            if port_part.isdigit() and host_part.strip("[]") in ("0.0.0.0", "::", "127.0.0.1", "localhost", "*"):
+                local_port = port_part
+
+        resolved_ips = [] if local_port else (self.resolve_target(clean_host) or [clean_host])
+        pre_check = {"reachable": True} if local_port else self.ping_check(clean_host)
 
         applied = False
         details = ""
 
         if self.is_windows and settings.ENABLE_FIREWALL_BLOCK:
             try:
-                # 1. Whitelist management ports first so operator is never locked out
-                mgmt_in = [
-                    "netsh", "advfirewall", "firewall", "add", "rule",
-                    f"name={rule_name}_ALLOW_MGMT_IN", "dir=in", "action=allow",
-                    "protocol=TCP", f"localport={MANAGEMENT_PORTS}", "enable=yes",
-                ]
-                mgmt_out = [
-                    "netsh", "advfirewall", "firewall", "add", "rule",
-                    f"name={rule_name}_ALLOW_MGMT_OUT", "dir=out", "action=allow",
-                    "protocol=TCP", f"remoteport={MANAGEMENT_PORTS}", "enable=yes",
-                ]
-                subprocess.run(mgmt_in, capture_output=True, text=True)
-                subprocess.run(mgmt_out, capture_output=True, text=True)
-
-                # 2. Add inbound and outbound block rules in Windows Defender Firewall
-                in_cmd = [
-                    "netsh", "advfirewall", "firewall", "add", "rule",
-                    f"name={rule_name}_IN", "dir=in", "action=block",
-                    f"remoteip={target}", "enable=yes",
-                ]
-                out_cmd = [
-                    "netsh", "advfirewall", "firewall", "add", "rule",
-                    f"name={rule_name}_OUT", "dir=out", "action=block",
-                    f"remoteip={target}", "enable=yes",
-                ]
-                res_in = subprocess.run(in_cmd, capture_output=True, text=True)
-                res_out = subprocess.run(out_cmd, capture_output=True, text=True)
-
-                if res_in.returncode == 0 and res_out.returncode == 0:
-                    applied = True
-                    actions_taken.append(f"Created Windows Firewall isolation rules '{rule_name}' (Management ports {MANAGEMENT_PORTS} whitelisted)")
+                if local_port:
+                    port_cmd = [
+                        "netsh", "advfirewall", "firewall", "add", "rule",
+                        f"name={rule_name}_PORT_IN", "dir=in", "action=block",
+                        "protocol=TCP", f"localport={local_port}", "enable=yes",
+                    ]
+                    res_port = subprocess.run(port_cmd, capture_output=True, text=True)
+                    if res_port.returncode == 0:
+                        applied = True
+                        actions_taken.append(f"Created Windows Firewall inbound block rule '{rule_name}_PORT_IN' for TCP port {local_port}")
+                    else:
+                        details = f"Firewall command exit code: {res_port.returncode}. (Requires Administrator privileges)"
+                        actions_taken.append("Attempted Windows Firewall port-block rule creation (requires Administrator privileges)")
                 else:
-                    details = f"Firewall command exit codes: in={res_in.returncode}, out={res_out.returncode}. (Requires Administrator privileges)"
-                    actions_taken.append("Attempted Windows Firewall rule creation (requires Administrator privileges)")
+                    # 1. Whitelist management ports first so operator is never locked out
+                    mgmt_in = [
+                        "netsh", "advfirewall", "firewall", "add", "rule",
+                        f"name={rule_name}_ALLOW_MGMT_IN", "dir=in", "action=allow",
+                        "protocol=TCP", f"localport={MANAGEMENT_PORTS}", "enable=yes",
+                    ]
+                    mgmt_out = [
+                        "netsh", "advfirewall", "firewall", "add", "rule",
+                        f"name={rule_name}_ALLOW_MGMT_OUT", "dir=out", "action=allow",
+                        "protocol=TCP", f"remoteport={MANAGEMENT_PORTS}", "enable=yes",
+                    ]
+                    subprocess.run(mgmt_in, capture_output=True, text=True)
+                    subprocess.run(mgmt_out, capture_output=True, text=True)
+
+                    remote_ip = clean_host.split(":")[0]
+                    # 2. Add inbound and outbound block rules in Windows Defender Firewall
+                    in_cmd = [
+                        "netsh", "advfirewall", "firewall", "add", "rule",
+                        f"name={rule_name}_IN", "dir=in", "action=block",
+                        f"remoteip={remote_ip}", "enable=yes",
+                    ]
+                    out_cmd = [
+                        "netsh", "advfirewall", "firewall", "add", "rule",
+                        f"name={rule_name}_OUT", "dir=out", "action=block",
+                        f"remoteip={remote_ip}", "enable=yes",
+                    ]
+                    res_in = subprocess.run(in_cmd, capture_output=True, text=True)
+                    res_out = subprocess.run(out_cmd, capture_output=True, text=True)
+
+                    if res_in.returncode == 0 and res_out.returncode == 0:
+                        applied = True
+                        actions_taken.append(f"Created Windows Firewall isolation rules '{rule_name}' (Management ports {MANAGEMENT_PORTS} whitelisted)")
+                    else:
+                        details = f"Firewall command exit codes: in={res_in.returncode}, out={res_out.returncode}. (Requires Administrator privileges)"
+                        actions_taken.append("Attempted Windows Firewall rule creation (requires Administrator privileges)")
             except Exception as exc:
                 details = f"Firewall execution failed: {exc}"
         elif self.is_linux and settings.ENABLE_FIREWALL_BLOCK:
             try:
-                # Whitelist management ports on Linux
-                subprocess.run(["iptables", "-I", "INPUT", "-p", "tcp", "-m", "multiport", "--dports", "22,80,443,8000,8501", "-j", "ACCEPT"], capture_output=True, text=True)
-                subprocess.run(["iptables", "-I", "OUTPUT", "-p", "tcp", "-m", "multiport", "--sports", "22,80,443,8000,8501", "-j", "ACCEPT"], capture_output=True, text=True)
-
-                cmd = ["iptables", "-A", "OUTPUT", "-d", target, "-j", "DROP"]
-                res = subprocess.run(cmd, capture_output=True, text=True)
+                if local_port:
+                    cmd = ["iptables", "-I", "INPUT", "-p", "tcp", "--dport", local_port, "-j", "DROP"]
+                    res = subprocess.run(cmd, capture_output=True, text=True)
+                else:
+                    subprocess.run(["iptables", "-I", "INPUT", "-p", "tcp", "-m", "multiport", "--dports", "22,80,443,8000,8501", "-j", "ACCEPT"], capture_output=True, text=True)
+                    subprocess.run(["iptables", "-I", "OUTPUT", "-p", "tcp", "-m", "multiport", "--sports", "22,80,443,8000,8501", "-j", "ACCEPT"], capture_output=True, text=True)
+                    cmd = ["iptables", "-A", "OUTPUT", "-d", clean_host, "-j", "DROP"]
+                    res = subprocess.run(cmd, capture_output=True, text=True)
                 if res.returncode == 0:
                     applied = True
                     actions_taken.append(f"Added iptables drop rule for {target} (Management ports whitelisted)")
@@ -129,39 +157,46 @@ class NetworkContainmentEngine:
             except Exception as exc:
                 details = f"Linux firewall error: {exc}"
 
-        post_check = self.ping_check(target)
+        post_check = {"reachable": not applied} if local_port else self.ping_check(clean_host)
+        final_status = "executed" if applied else "failed"
 
         return {
-            "status": "applied" if applied else "simulated_permission_required" if details else "executed",
+            "status": final_status,
+            "action": "host_isolation",
             "rule_name": rule_name,
             "target": target,
+            "error": details if not applied else "",
             "resolved_ips": resolved_ips,
             "pre_containment_reachability": pre_check,
             "post_containment_reachability": post_check,
             "actions_taken": actions_taken,
-            "details": details or "Host network traffic quarantine rule created.",
+            "details": details or f"Host containment rule '{rule_name}' created.",
+            "rollback_data": {"action": "host_isolation", "target": target, "rule_name": rule_name},
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
 
     def rollback_host_isolation(self, target: str, execution_result: dict[str, Any] | None) -> dict[str, Any]:
         """Remove host isolation firewall rules."""
-        rule_name = (execution_result or {}).get("rule_name") or f"SOAR_LITE_ISOLATION_{target.replace('.', '_')}"
+        safe_target = re.sub(r"[^A-Za-z0-9_]", "_", target)
+        rule_name = (execution_result or {}).get("rule_name") or f"SOAR_LITE_ISOLATION_{safe_target}"
         actions_taken = []
         removed = False
 
         if self.is_windows:
             try:
+                cmd_port = ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={rule_name}_PORT_IN"]
                 cmd_in = ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={rule_name}_IN"]
                 cmd_out = ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={rule_name}_OUT"]
                 cmd_mgmt_in = ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={rule_name}_ALLOW_MGMT_IN"]
                 cmd_mgmt_out = ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={rule_name}_ALLOW_MGMT_OUT"]
+                rp = subprocess.run(cmd_port, capture_output=True, text=True)
                 r1 = subprocess.run(cmd_in, capture_output=True, text=True)
                 r2 = subprocess.run(cmd_out, capture_output=True, text=True)
                 subprocess.run(cmd_mgmt_in, capture_output=True, text=True)
                 subprocess.run(cmd_mgmt_out, capture_output=True, text=True)
-                if r1.returncode == 0 or r2.returncode == 0:
+                if rp.returncode == 0 or r1.returncode == 0 or r2.returncode == 0:
                     removed = True
-                    actions_taken.append(f"Removed Windows Firewall rules for {rule_name} and management whitelist")
+                    actions_taken.append(f"Removed Windows Firewall rules for {rule_name}")
                 else:
                     actions_taken.append("Firewall rules clean (or not found)")
             except Exception as exc:

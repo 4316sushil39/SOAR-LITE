@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
+from .collectors.firewall import get_firewall_blocked_inbound_ports
 from .models import ActionRequest, ContainmentAction, PlaybookName
 from .detectors.reputation import reputation_service
 from .threat_intel import threat_intel
@@ -397,12 +398,17 @@ class DeviceThreatCollector:
         except Exception as exc:
             logger.debug("Network telemetry collection error: %s", exc)
 
+        fw_blocked = get_firewall_blocked_inbound_ports() if (self.is_windows and high_risk_ports_found) else set()
+        if fw_blocked:
+            high_risk_ports_found = [p for p in high_risk_ports_found if p["port"] not in fw_blocked]
+
         return {
             "listening_count": len(listening_sockets),
             "established_count": len(established_connections),
             "listening_sockets": listening_sockets[:50],  # Keep reasonable sample
             "established_connections": established_connections[:50],
             "high_risk_ports_found": high_risk_ports_found,
+            "firewall_blocked_ports": sorted(fw_blocked),
         }
 
     def _get_process_map(self) -> dict[str, str]:

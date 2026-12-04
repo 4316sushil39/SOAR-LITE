@@ -16,6 +16,7 @@ from soar_lite.collectors import (
     FirewallCollector,
     SystemCollector,
 )
+from soar_lite.collectors.firewall import parse_windows_blocked_inbound_ports, parse_windows_current_profile
 from soar_lite.config import settings
 from soar_lite.database import DatabaseService
 from soar_lite.models import ThreatSeverity
@@ -203,3 +204,67 @@ def test_collector_manager_initialization_and_status(isolated_db):
     devices = isolated_db.list_devices()
     assert len(devices) == 1
     assert devices[0].device_id == mgr.device_id
+
+
+def test_windows_firewall_blocked_ports_parser_and_suppression(isolated_db):
+    """Test active-profile Windows Firewall block rule parsing and listening-port suppression."""
+    prof_out = (
+        "Private Profile Settings:\n"
+        "----------------------------------------------------------------------\n"
+        "State                                 ON\n"
+        "Firewall Policy                       BlockInbound,AllowOutbound\n"
+    )
+    active_profile, is_on = parse_windows_current_profile(prof_out)
+    assert active_profile == "private"
+    assert is_on is True
+
+    rules_out = (
+        "Rule Name:                            SOAR_Block_SMB_445_In\n"
+        "----------------------------------------------------------------------\n"
+        "Enabled:                              Yes\n"
+        "Direction:                            In\n"
+        "Profiles:                             Domain,Private,Public\n"
+        "LocalIP:                              Any\n"
+        "RemoteIP:                             Any\n"
+        "Protocol:                             TCP\n"
+        "LocalPort:                            445\n"
+        "Action:                               Block\n\n"
+        "Rule Name:                            SOAR_Block_RPC_135_Public\n"
+        "----------------------------------------------------------------------\n"
+        "Enabled:                              Yes\n"
+        "Direction:                            In\n"
+        "Profiles:                             Public\n"
+        "LocalIP:                              Any\n"
+        "RemoteIP:                             Any\n"
+        "Protocol:                             TCP\n"
+        "LocalPort:                            135\n"
+        "Action:                               Block\n\n"
+        "Rule Name:                            Disabled_Rule_3306\n"
+        "----------------------------------------------------------------------\n"
+        "Enabled:                              No\n"
+        "Direction:                            In\n"
+        "Profiles:                             Private\n"
+        "LocalIP:                              Any\n"
+        "RemoteIP:                             Any\n"
+        "Protocol:                             TCP\n"
+        "LocalPort:                            3306\n"
+        "Action:                               Block\n"
+    )
+    blocked = parse_windows_blocked_inbound_ports(rules_out, active_profile="private")
+    assert 445 in blocked
+    assert 135 not in blocked  # Public-only rule does not block Private profile
+    assert 3306 not in blocked  # Disabled rule must not suppress alert
+
+    collector = SystemCollector(interval_seconds=10.0, enabled=True)
+    collector.is_windows = True
+    fake_netstat = (
+        "  TCP    0.0.0.0:445            0.0.0.0:0              LISTENING       4\n"
+        "  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1176\n"
+    )
+    with patch("subprocess.run", return_value=MagicMock(returncode=0, stdout=fake_netstat)), \
+         patch("soar_lite.collectors.system.get_firewall_blocked_inbound_ports", return_value={445}):
+        collector._check_listening_ports()
+
+    port_evts = [e for e in isolated_db.list_events() if e.event_type == "high_risk_port_listening"]
+    assert len(port_evts) == 1
+    assert port_evts[0].raw_payload["port"] == 135

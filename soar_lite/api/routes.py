@@ -17,6 +17,7 @@ from ..models import (
     SecurityEventRecord,
     ThreatRecord,
     ThreatSeverity,
+    ThreatStatus,
     VulnerabilityRecord,
 )
 from ..response import playbook_engine
@@ -34,6 +35,10 @@ class PlaybookTriggerRequest(BaseModel):
     dry_run: bool = False
     threat_id: str | None = None
     require_approval: bool = True
+
+
+class PlaybookRejectRequest(BaseModel):
+    reason: str | None = None
 
 
 @router.get("/api/status", tags=["dashboard"])
@@ -124,6 +129,24 @@ def list_active_threats(
     return db_service.list_threats(device_id=device_id, status=status)
 
 
+@router.post("/api/threats/{threat_id}/dismiss", tags=["threats"])
+def dismiss_active_threat(threat_id: str) -> dict[str, Any]:
+    """Dismiss an active threat as accepted/mitigated without requiring elevated OS actions."""
+    threat = db_service.get_threat(threat_id)
+    if not threat:
+        raise HTTPException(status_code=404, detail=f"Threat '{threat_id}' not found.")
+
+    db_service.update_threat_status(threat_id, ThreatStatus.FALSE_POSITIVE, resolved_at=datetime.now(timezone.utc))
+    eval_res = device_scorer.evaluate_device(threat.device_id)
+    ws_manager.broadcast_threadsafe({"type": "device_update", "data": eval_res})
+    return {
+        "status": "dismissed",
+        "threat_id": threat_id,
+        "threat_status": ThreatStatus.FALSE_POSITIVE.value,
+        "device_evaluation": eval_res,
+    }
+
+
 @router.get("/api/vulnerabilities", response_model=list[VulnerabilityRecord], tags=["vulnerabilities"])
 def list_discovered_vulnerabilities(
     device_id: str | None = None,
@@ -173,6 +196,16 @@ def approve_containment_playbook(run_id: str) -> PlaybookRunRecord:
     """Explicitly authorize and execute a pending containment action."""
     try:
         return playbook_engine.approve_and_execute(run_id=run_id, approver="dashboard-operator")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/api/playbooks/{run_id}/reject", response_model=PlaybookRunRecord, tags=["playbooks"])
+def reject_containment_playbook(run_id: str, payload: PlaybookRejectRequest | None = None) -> PlaybookRunRecord:
+    """Reject a pending containment action without executing OS commands."""
+    try:
+        reason = payload.reason if payload else None
+        return playbook_engine.reject_playbook(run_id=run_id, rejector="dashboard-operator", reason=reason)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

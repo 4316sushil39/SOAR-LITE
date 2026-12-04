@@ -695,14 +695,19 @@ class DatabaseService:
             if threat.status == ThreatStatus.ACTIVE:
                 cursor.execute(
                     """
-                    SELECT threat_id FROM soar_threats
-                    WHERE device_id = ? AND title = ? AND target = ? AND status = 'active'
+                    SELECT threat_id, status FROM soar_threats
+                    WHERE device_id = ? AND title = ? AND target = ?
+                      AND status IN ('active', 'false_positive', 'contained')
                     ORDER BY created_at DESC LIMIT 1
                     """,
                     (threat.device_id, threat.title, threat.target),
                 )
                 existing = cursor.fetchone()
                 if existing and existing[0]:
+                    if existing[1] in (ThreatStatus.FALSE_POSITIVE.value, ThreatStatus.CONTAINED.value):
+                        threat.threat_id = existing[0]
+                        threat.status = ThreatStatus(existing[1])
+                        return
                     effective_id = existing[0]
                     threat.threat_id = effective_id
 
@@ -792,11 +797,22 @@ class DatabaseService:
             rows = cursor.fetchall()
             return [self._record_to_threat(dict(row)) for row in rows]
 
+    def list_suppressed_threat_pairs(self, device_id: str) -> set[tuple[str, str]]:
+        """Return (title, target) pairs already dismissed or contained for this device."""
+        with sqlite3.connect(settings.SQLITE_DB_PATH) as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT title, target FROM soar_threats WHERE device_id = ? AND status IN ('false_positive', 'contained')",
+                (device_id,),
+            )
+            return {(str(row[0]), str(row[1])) for row in cursor.fetchall()}
+
     def update_threat_status(
         self, threat_id: str, status: ThreatStatus, resolved_at: datetime | None = None
     ) -> None:
-        """Update threat status (e.g. resolved, contained)."""
-        res_str = _serialize_datetime(resolved_at or (datetime.now(timezone.utc) if status == ThreatStatus.RESOLVED else None))
+        """Update threat status (e.g. resolved, contained, false_positive)."""
+        needs_ts = status in (ThreatStatus.RESOLVED, ThreatStatus.FALSE_POSITIVE, ThreatStatus.CONTAINED)
+        res_str = _serialize_datetime(resolved_at or (datetime.now(timezone.utc) if needs_ts else None))
         with sqlite3.connect(settings.SQLITE_DB_PATH) as conn:
             cursor = conn.cursor()
             cursor.execute(

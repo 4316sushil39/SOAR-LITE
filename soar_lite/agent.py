@@ -131,21 +131,50 @@ class SOARAgent:
                 device_id=self.device_id, status="open"
             )
 
-        # Calculate composite health and risk score
-        health_score = scan_result.security_score  # 0 to 100
+        # Calculate composite health and risk score (respecting dismissed/contained findings)
+        try:
+            suppressed = db_service.list_suppressed_threat_pairs(self.device_id)
+        except Exception:
+            suppressed = set()
+
+        active_findings = [f for f in scan_result.findings if (f.title, f.target) not in suppressed]
+        suppressed_findings = [f for f in scan_result.findings if (f.title, f.target) in suppressed]
+
+        suppressed_credit = 0
+        for sf in suppressed_findings:
+            sev = str(sf.severity or "").upper()
+            if sev == "CRITICAL":
+                suppressed_credit += 35 if "Antivirus Engine" in sf.title else 40 if "Malware" in sf.title else 25
+            elif sev == "HIGH":
+                suppressed_credit += 25 if ("Real-Time" in sf.title or "Firewall" in sf.title) else 15
+            else:
+                suppressed_credit += 10
+
+        health_score = min(100, scan_result.security_score + suppressed_credit)  # 0 to 100
         # Deduct penalty for critical/high vulnerabilities if present
         vuln_penalty = min(35, len([v for v in discovered_vulns if v.severity.value in ("critical", "high")]) * 10)
         final_health = max(0, min(100, health_score - vuln_penalty))
         final_risk = 100 - final_health
 
+        if not active_findings:
+            risk_level = "Low"
+        elif final_risk >= 70 or any(str(f.severity or "").upper() == "CRITICAL" for f in active_findings):
+            risk_level = "Critical"
+        elif final_risk >= 50:
+            risk_level = "High"
+        elif final_risk >= 25:
+            risk_level = "Medium"
+        else:
+            risk_level = scan_result.risk_level
+
         return {
             "health_score": final_health,
             "risk_score": final_risk,
-            "risk_level": scan_result.risk_level,
+            "risk_level": risk_level,
             "antivirus": av_status,
             "firewall": fw_status,
             "network": net_status,
-            "findings": scan_result.findings,
+            "findings": active_findings,
             "vulnerabilities": discovered_vulns,
         }
 
