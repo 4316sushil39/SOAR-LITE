@@ -53,7 +53,7 @@ def root_redirect():
     """Serve the SOC Live Dashboard at root."""
     index_file = dashboard_dir / "index.html"
     if index_file.exists():
-        return FileResponse(str(index_file))
+        return FileResponse(str(index_file), headers={"Cache-Control": "no-cache"})
     return RedirectResponse(url="/docs")
 
 
