@@ -25,6 +25,7 @@ from typing import Any
 from uuid import uuid4
 
 from .models import ActionRequest, ContainmentAction, PlaybookName
+from .detectors.reputation import reputation_service
 from .threat_intel import threat_intel
 
 logger = logging.getLogger(__name__)
@@ -98,7 +99,6 @@ class DeviceSecurityScanResult:
     firewall_status: dict[str, Any]
     network_exposure: dict[str, Any]
     findings: list[DeviceThreatFinding]
-    is_emulated: bool = False
 
 
 class DeviceThreatCollector:
@@ -187,14 +187,24 @@ class DeviceThreatCollector:
         return default_status
 
     def _collect_windows_defender_threats(self) -> list[dict[str, Any]]:
-        """Query Microsoft Defender for recently detected or active malware threats."""
+        """Query Microsoft Defender for genuinely active (unremediated) malware threats."""
         if not self.is_windows:
             return []
         try:
             ps_cmd = (
-                "Get-MpThreatDetection -ErrorAction SilentlyContinue | "
-                "Select-Object -Property ThreatID, ThreatName, DomainUser, RemediationTime, "
-                "InitialDetectionTime, Resources -First 5 | ConvertTo-Json"
+                "$active = @(Get-MpThreat -ErrorAction SilentlyContinue | Where-Object { $_.IsActive -eq $true }); "
+                "if ($active.Count -eq 0) { return }; "
+                "$map = @{}; foreach ($t in $active) { $map[$t.ThreatID] = $t }; "
+                "$dets = @(Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object { $map.ContainsKey($_.ThreatID) } | Select-Object -First 5); "
+                "$res = @(); "
+                "if ($dets.Count -gt 0) { "
+                "foreach ($d in $dets) { $t = $map[$d.ThreatID]; "
+                "$res += [PSCustomObject]@{ ThreatID = $d.ThreatID; ThreatName = $(if ($d.ThreatName) { $d.ThreatName } elseif ($t.ThreatName) { $t.ThreatName } else { \"Windows Defender Threat #$($d.ThreatID)\" }); "
+                "DomainUser = $d.DomainUser; InitialDetectionTime = $d.InitialDetectionTime; RemediationTime = $d.RemediationTime; ActionSuccess = $d.ActionSuccess; Resources = $d.Resources; IsActive = $true } } "
+                "} else { "
+                "foreach ($t in ($active | Select-Object -First 5)) { "
+                "$res += [PSCustomObject]@{ ThreatID = $t.ThreatID; ThreatName = $(if ($t.ThreatName) { $t.ThreatName } else { \"Windows Defender Threat #$($t.ThreatID)\" }); IsActive = $true; Resources = $t.Resources } } "
+                "}; $res | ConvertTo-Json"
             )
             res = subprocess.run(
                 ["powershell", "-NoProfile", "-Command", ps_cmd],
@@ -206,7 +216,10 @@ class DeviceThreatCollector:
                 data = json.loads(res.stdout)
                 if isinstance(data, dict):
                     data = [data]
-                return data
+                return [
+                    d for d in data
+                    if d.get("IsActive") is not False and not (d.get("ActionSuccess") is True and d.get("RemediationTime"))
+                ]
         except Exception:
             pass
         return []
@@ -469,16 +482,20 @@ class DeviceThreatCollector:
         # Check Active Malware Detections
         active_threats = antivirus.get("active_threats", [])
         for threat in active_threats:
+            if threat.get("IsActive") is False:
+                continue
             score -= 40
-            t_name = threat.get("ThreatName", "Malware.Generic")
             t_id = threat.get("ThreatID", "Unknown")
+            t_name = threat.get("ThreatName") or f"Windows Defender Threat #{t_id}"
+            resources = threat.get("Resources") or []
+            target = str(resources[0]) if resources else "localhost"
             findings.append(
                 DeviceThreatFinding(
                     id=f"THR-MAL-{uuid4().hex[:6].upper()}",
                     title=f"Active Malware Detected: {t_name}",
                     category="Antivirus / EDR",
                     severity="CRITICAL",
-                    target="localhost",
+                    target=target,
                     description=f"Antivirus engine detected active threat '{t_name}' (Threat ID: {t_id}). File execution or persistence mechanism was identified.",
                     evidence=threat,
                     mitre_attack="T1204 - User Execution: Malicious File",
@@ -545,26 +562,26 @@ class DeviceThreatCollector:
                 )
             )
 
-        # Check Outbound External Connections against Threat Intel
+        # Check Outbound External Connections against Threat Intel (AbuseIPDB / OTX)
         external_conns = [c for c in network.get("established_connections", []) if c.get("is_external")]
-        # Analyze first few distinct external IPs
         distinct_ext_ips = list(dict.fromkeys(c["remote_ip"] for c in external_conns if c.get("remote_ip")))[:10]
         for ext_ip in distinct_ext_ips:
-            # Check if this IP is flagged by threat intel heuristics or known bad
-            if ext_ip.startswith("185.220.") or ext_ip.startswith("198.51.") or ext_ip.startswith("203.0.113."):
+            # Query reputation service for verified malicious indicators
+            rep = reputation_service.check_ip(ext_ip)
+            if rep.get("is_malicious"):
                 score -= 30
                 findings.append(
                     DeviceThreatFinding(
                         id=f"THR-C2-{uuid4().hex[:6].upper()}",
-                        title=f"Active Connection to High-Risk External IP ({ext_ip})",
+                        title=f"Active Connection to Malicious External IP ({ext_ip})",
                         category="Malicious Connection",
                         severity="CRITICAL",
                         target=ext_ip,
-                        description=f"Active established TCP connection detected to suspicious external destination {ext_ip}. Matches known bulletproof C2 infrastructure / Tor exit.",
-                        evidence={"remote_ip": ext_ip, "protocol": "TCP", "status": "ESTABLISHED"},
+                        description=f"Active established TCP connection detected to malicious external destination {ext_ip}. Flagged by reputation intel (Score: {rep.get('abuse_score', 'N/A')}).",
+                        evidence={"remote_ip": ext_ip, "protocol": "TCP", "reputation": rep},
                         mitre_attack="T1071.001 - Command and Control: Web Protocols",
                         recommended_playbook=PlaybookName.DOMAIN_BLOCK,
-                        rationale=f"Block all outbound traffic to malicious C2 address {ext_ip} immediately.",
+                        rationale=f"Block all outbound traffic to verified malicious C2 address {ext_ip}.",
                     )
                 )
 
@@ -578,11 +595,7 @@ class DeviceThreatCollector:
     # 5. Full Device Scan Orchestration
     # -------------------------------------------------------------------------
 
-    def run_scan(
-        self,
-        include_threat_emulation: bool = False,
-        emulated_scenario: str | None = None,
-    ) -> DeviceSecurityScanResult:
+    def run_scan(self) -> DeviceSecurityScanResult:
         """Run complete live device vulnerability and threat inspection."""
         os_info = self.collect_os_info()
         av_telemetry = self.collect_antivirus_telemetry()
@@ -590,15 +603,6 @@ class DeviceThreatCollector:
         net_telemetry = self.collect_network_connections()
 
         score, risk_level, findings = self.analyze_findings(av_telemetry, fw_telemetry, net_telemetry)
-
-        # If user explicitly requested realistic threat emulation for testing the SOAR Approval Queue
-        if include_threat_emulation or emulated_scenario:
-            scenario = emulated_scenario or "Ransomware C2 Beaconing"
-            emulated_findings = self._generate_emulated_threats(scenario)
-            findings.extend(emulated_findings)
-            # Adjust score accordingly
-            score = max(25, score - 35)
-            risk_level = "Critical" if score < 50 else "High"
 
         return DeviceSecurityScanResult(
             timestamp=datetime.now(timezone.utc).isoformat(),
@@ -609,80 +613,7 @@ class DeviceThreatCollector:
             firewall_status=fw_telemetry,
             network_exposure=net_telemetry,
             findings=findings,
-            is_emulated=bool(include_threat_emulation or emulated_scenario),
         )
-
-    def _generate_emulated_threats(self, scenario: str) -> list[DeviceThreatFinding]:
-        """Generate high-fidelity threat scenarios to test the approval queue and containment actions."""
-        findings: list[DeviceThreatFinding] = []
-
-        if "Ransomware" in scenario or "C2" in scenario:
-            findings.append(
-                DeviceThreatFinding(
-                    id=f"THR-EMU-{uuid4().hex[:6].upper()}",
-                    title="Active Ransomware C2 Beaconing (Cobalt Strike / LockBit)",
-                    category="Malicious Connection",
-                    severity="CRITICAL",
-                    target="185.220.101.5",
-                    description="High-frequency encrypted beaconing detected to known malicious C2 IP 185.220.101.5:443 originating from unsigned process 'svchost_updater.exe' (PID 8492).",
-                    evidence={
-                        "remote_ip": "185.220.101.5",
-                        "remote_port": 443,
-                        "process": "svchost_updater.exe",
-                        "pid": 8492,
-                        "threat_family": "CobaltStrike.Stager",
-                        "beacon_interval": "5000ms jitter 20%",
-                    },
-                    mitre_attack="T1071.001 - Command and Control: Web Protocols",
-                    recommended_playbook=PlaybookName.DOMAIN_BLOCK,
-                    rationale="Add network firewall block rule for C2 destination 185.220.101.5 to sever adversary command channel.",
-                )
-            )
-
-        if "SMB" in scenario or "Lateral" in scenario:
-            findings.append(
-                DeviceThreatFinding(
-                    id=f"THR-EMU-{uuid4().hex[:6].upper()}",
-                    title="Lateral SMB Worm Propagation Attempt (Port 445)",
-                    category="Network Exposure",
-                    severity="HIGH",
-                    target="198.51.100.77",
-                    description="Multiple rapid SMB Session Setup requests detected targeting port 445 from untrusted subnet host 198.51.100.77 using anonymous NTLM negotiation.",
-                    evidence={
-                        "source_ip": "198.51.100.77",
-                        "target_port": 445,
-                        "service": "SMBv2",
-                        "event_count": 14,
-                        "signature": "ET EXPLOIT Possible EternalBlue SMB Probe",
-                    },
-                    mitre_attack="T1021.002 - SMB/Windows Admin Shares",
-                    recommended_playbook=PlaybookName.HOST_ISOLATION,
-                    rationale="Isolate target host from 198.51.100.77 via firewall isolation rule.",
-                )
-            )
-
-        if "Brute" in scenario or "Credential" in scenario:
-            findings.append(
-                DeviceThreatFinding(
-                    id=f"THR-EMU-{uuid4().hex[:6].upper()}",
-                    title="RDP Credential Stuffing & Brute Force Surge",
-                    category="Identity & Auth",
-                    severity="HIGH",
-                    target="203.0.113.42",
-                    description="Security Log Event ID 4625: 22 failed authentication attempts within 60 seconds from external IP 203.0.113.42 targeting account 'Administrator'.",
-                    evidence={
-                        "source_ip": "203.0.113.42",
-                        "failed_logon_count": 22,
-                        "targeted_accounts": ["Administrator", "root", "backup"],
-                        "log_event_id": 4625,
-                    },
-                    mitre_attack="T1110.001 - Brute Force: Password Guessing",
-                    recommended_playbook=PlaybookName.HOST_ISOLATION,
-                    rationale="Block remote IP 203.0.113.42 at host firewall to stop brute-force credential compromise.",
-                )
-            )
-
-        return findings
 
     # -------------------------------------------------------------------------
     # 6. Bridge to SOAR Approval Queue

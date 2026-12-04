@@ -140,7 +140,58 @@ def test_extended_database_crud(tmp_path):
         runs = db.list_playbook_runs()
         assert len(runs) == 1
 
-        # 6. Test Clear All
+        # 6. Deduplication for Threats and Vulnerabilities
+        t_dup_1 = ThreatRecord(
+            threat_id="THR-DUP-1",
+            device_id="dev-pc-01",
+            title="Duplicate Port Alert",
+            category="Network Exposure",
+            severity=ThreatSeverity.HIGH,
+            target="0.0.0.0:3306",
+            created_at=now,
+        )
+        t_dup_2 = ThreatRecord(
+            threat_id="THR-DUP-2",
+            device_id="dev-pc-01",
+            title="Duplicate Port Alert",
+            category="Network Exposure",
+            severity=ThreatSeverity.HIGH,
+            target="0.0.0.0:3306",
+            created_at=now,
+        )
+        db.save_threat(t_dup_1)
+        db.save_threat(t_dup_2)
+        active_dups = [t for t in db.list_threats(device_id="dev-pc-01", status="active") if t.title == "Duplicate Port Alert"]
+        assert len(active_dups) == 1
+
+        v_dup_1 = VulnerabilityRecord(
+            vuln_id="vuln-dup-1",
+            device_id="dev-pc-01",
+            cve_id="CVE-2025-0001",
+            title="CVE-2025-0001: Test",
+            software_name="Nmap 7.80",
+            installed_version="7.80",
+            cvss_score=7.5,
+            severity=ThreatSeverity.HIGH,
+            detected_at=now,
+        )
+        v_dup_2 = VulnerabilityRecord(
+            vuln_id="vuln-dup-2",
+            device_id="dev-pc-01",
+            cve_id="CVE-2025-0001",
+            title="CVE-2025-0001: Test",
+            software_name="Nmap 7.80",
+            installed_version="7.80",
+            cvss_score=7.5,
+            severity=ThreatSeverity.HIGH,
+            detected_at=now,
+        )
+        db.save_vulnerability(v_dup_1)
+        db.save_vulnerability(v_dup_2)
+        matching_vulns = [v for v in db.list_vulnerabilities(device_id="dev-pc-01") if v.cve_id == "CVE-2025-0001"]
+        assert len(matching_vulns) == 1
+
+        # 7. Test Clear All
         db.clear_all()
         assert len(db.list_devices()) == 0
         assert len(db.list_events()) == 0

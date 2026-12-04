@@ -23,8 +23,7 @@ RUN mkdir -p monitored_files quarantine_vault
 
 EXPOSE 8000 8501
 
-ENV EXECUTION_MODE=simulation \
-    SQLITE_DB_PATH=/app/soar_lite.db \
+ENV SQLITE_DB_PATH=/app/soar_lite.db \
     PYTHONUNBUFFERED=1
 
 # Default entrypoint: FastAPI with Live SOC Control Room Dashboard

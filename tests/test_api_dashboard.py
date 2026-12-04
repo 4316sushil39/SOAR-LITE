@@ -102,7 +102,7 @@ def test_api_playbook_run_approve_and_rollback(client):
     # 1. Trigger playbook with approval required
     run_payload = {
         "playbook": "block_ip",
-        "target": "185.220.101.5",
+        "target": "203.0.113.88",
         "dry_run": False,
         "require_approval": True,
     }
@@ -113,14 +113,14 @@ def test_api_playbook_run_approve_and_rollback(client):
     run_id = run_data["run_id"]
 
     # 2. Approve playbook
-    with patch("subprocess.run") as mock_run:
+    with patch("soar_lite.response.actions.is_elevated", return_value=True), patch("subprocess.run") as mock_run:
         mock_run.return_value = MagicMock(returncode=0, stdout="Ok.")
         appr_resp = test_client.post(f"/api/playbooks/{run_id}/approve")
         assert appr_resp.status_code == 200
         assert appr_resp.json()["status"] == "executed"
 
     # 3. Rollback playbook
-    with patch("subprocess.run") as mock_run:
+    with patch("soar_lite.response.actions.is_elevated", return_value=True), patch("subprocess.run") as mock_run:
         mock_run.return_value = MagicMock(returncode=0)
         rb_resp = test_client.post(f"/api/playbooks/{run_id}/rollback")
         assert rb_resp.status_code == 200
@@ -150,7 +150,7 @@ def test_alert_dispatcher_thresholds_and_channels():
         title="Critical Ransomware Beaconing",
         category="Malware",
         severity=ThreatSeverity.CRITICAL,
-        target="185.220.101.5",
+        target="203.0.113.88",
     )
 
     with patch("soar_lite.alerts.dispatcher.send_telegram_alert", return_value=True), \

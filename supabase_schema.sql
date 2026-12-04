@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS public.soar_actions (
     decision_reason TEXT,
     rollback_simulation JSONB,
     execution_result JSONB,
-    mode TEXT NOT NULL DEFAULT 'simulation'
+    mode TEXT NOT NULL DEFAULT 'real'
 );
 
 -- 2. Create Audit Events Table (Independent Primary Table)
@@ -208,7 +208,7 @@ CREATE TABLE IF NOT EXISTS public.soar_playbook_runs (
     target TEXT NOT NULL,
     parameters JSONB NOT NULL DEFAULT '{}'::jsonb,
     status TEXT NOT NULL DEFAULT 'pending_approval',
-    dry_run BOOLEAN NOT NULL DEFAULT true,
+    dry_run BOOLEAN NOT NULL DEFAULT false,
     executed_by TEXT NOT NULL DEFAULT 'system',
     execution_result JSONB NOT NULL DEFAULT '{}'::jsonb,
     rollback_data JSONB NOT NULL DEFAULT '{}'::jsonb,

@@ -139,7 +139,7 @@ class PlaybookRunRecord(BaseModel):
     target: str
     parameters: dict[str, Any] = Field(default_factory=dict)
     status: PlaybookRunStatus = PlaybookRunStatus.PENDING_APPROVAL
-    dry_run: bool = True
+    dry_run: bool = False
     executed_by: str = "system"
     execution_result: dict[str, Any] = Field(default_factory=dict)
     rollback_data: dict[str, Any] = Field(default_factory=dict)
@@ -148,13 +148,12 @@ class PlaybookRunRecord(BaseModel):
 
 
 class ActionRequest(BaseModel):
-    """Request to simulate and queue one containment action."""
+    """Request to evaluate impact and queue one containment action for human approval."""
 
     playbook: PlaybookName
     target: str = Field(min_length=1, max_length=253, description="Target host, user session, domain, or IP")
     rationale: str = Field(default="", max_length=1000)
     requested_by: str = Field(default="lab-analyst", min_length=1, max_length=100)
-    mode: str = Field(default="", description="Optional mode override: 'real' or 'simulation'")
 
 
 class ApprovalDecision(BaseModel):
@@ -192,7 +191,7 @@ class ContainmentAction(BaseModel):
     decision_reason: str | None = None
     rollback_simulation: dict[str, Any] | None = None
     execution_result: dict[str, Any] | None = None
-    mode: str = "simulation"
+    mode: str = "real"
 
 
 class AuditEvent(BaseModel):
@@ -214,10 +213,9 @@ class LiveThreatIntelRequest(BaseModel):
 
 
 class DeviceThreatScanRequest(BaseModel):
-    """Request to initiate a live or scenario-based device threat scan."""
+    """Request to initiate a live device threat scan."""
 
-    include_threat_emulation: bool = False
-    emulated_scenario: str | None = None
+    quick_scan: bool = False
 
 
 class QueueThreatRequest(BaseModel):

@@ -2,6 +2,8 @@
 device:
   id: "device-local-01"
   name: "endpoint-workstation"
+  api_key: "soar-dev-key-local-01"
+  cloud_sync_interval_seconds: 15
 
 collectors:
   antivirus:
@@ -36,7 +38,6 @@ vuln:
   cache_ttl_seconds: 86400
 
 response:
-  dry_run_default: true
   require_confirmation_for_destructive: true
   quarantine_directory: "quarantine_vault"
 

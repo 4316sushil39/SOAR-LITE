@@ -61,6 +61,7 @@ class DatabaseService:
     def __init__(self) -> None:
         self.supabase_client = None
         self.using_supabase = False
+        self.fleet_tables_ready = False
         self._init_sqlite()
         self._init_supabase()
 
@@ -86,7 +87,7 @@ class DatabaseService:
                     decision_reason TEXT,
                     rollback_simulation TEXT,
                     execution_result TEXT,
-                    mode TEXT DEFAULT 'simulation'
+                    mode TEXT DEFAULT 'real'
                 )
                 """
             )
@@ -222,7 +223,7 @@ class DatabaseService:
                     target TEXT NOT NULL,
                     parameters TEXT NOT NULL,
                     status TEXT NOT NULL,
-                    dry_run INTEGER DEFAULT 1,
+                    dry_run INTEGER DEFAULT 0,
                     executed_by TEXT DEFAULT 'system',
                     execution_result TEXT DEFAULT '{}',
                     rollback_data TEXT DEFAULT '{}',
@@ -254,11 +255,19 @@ class DatabaseService:
 
             key = settings.SUPABASE_SERVICE_ROLE_KEY or settings.SUPABASE_KEY
             self.supabase_client = create_client(settings.SUPABASE_URL, key)
-            # Verify both soar_actions and soar_audit_events exist
+            # Verify core actions and audit tables
             self.supabase_client.table("soar_actions").select("action_id").limit(1).execute()
             self.supabase_client.table("soar_audit_events").select("event_id").limit(1).execute()
             self.using_supabase = True
-            logger.info("Successfully connected to Supabase database.")
+
+            # Verify fleet telemetry tables (soar_devices, soar_threats, soar_vulnerabilities)
+            try:
+                self.supabase_client.table("soar_devices").select("device_id").limit(1).execute()
+                self.fleet_tables_ready = True
+                logger.info("Successfully connected to Supabase database (Core + Fleet tables ready).")
+            except Exception:
+                self.fleet_tables_ready = False
+                logger.info("Connected to Supabase core tables. Fleet tables (soar_devices) pending schema creation.")
             return True
         except Exception as exc:
             logger.warning("Supabase tables not ready or connection failed (%s). Falling back to SQLite.", exc)
@@ -274,12 +283,23 @@ class DatabaseService:
                 if self.using_supabase and self.supabase_client:
                     self.supabase_client.table("soar_actions").select("action_id").limit(1).execute()
                     self.supabase_client.table("soar_audit_events").select("event_id").limit(1).execute()
+                    fleet_ready = getattr(self, "fleet_tables_ready", False)
+                    if not fleet_ready:
+                        try:
+                            self.supabase_client.table("soar_devices").select("device_id").limit(1).execute()
+                            self.fleet_tables_ready = True
+                            fleet_ready = True
+                        except Exception:
+                            pass
+
                     return {
                         "engine": "Supabase (PostgreSQL Cloud)",
                         "connected": True,
                         "url": settings.SUPABASE_URL,
-                        "tables_ready": True,
-                        "mode": "cloud_persistent",
+                        "tables_ready": fleet_ready,
+                        "mode": "cloud_persistent" if fleet_ready else "cloud_actions_only",
+                        "fleet_tables_ready": fleet_ready,
+                        "notice": None if fleet_ready else "To sync device fleet telemetry, run section 8 of supabase_schema.sql in Supabase SQL Editor.",
                     }
                 else:
                     return {
@@ -544,23 +564,28 @@ class DatabaseService:
             conn.commit()
 
         if self.using_supabase and self.supabase_client:
-            try:
-                payload = {
-                    "device_id": device.device_id,
-                    "hostname": device.hostname,
-                    "ip_address": device.ip_address,
-                    "mac_address": device.mac_address,
-                    "os_type": device.os_type,
-                    "os_version": device.os_version,
-                    "status": device.status.value,
-                    "risk_score": device.risk_score,
-                    "last_seen": _serialize_datetime(device.last_seen),
-                    "created_at": _serialize_datetime(device.created_at),
-                    "metadata": device.metadata,
-                }
-                self.supabase_client.table("soar_devices").upsert(payload).execute()
-            except Exception as exc:
-                logger.debug("Failed saving device to Supabase: %s", exc)
+            if getattr(self, "fleet_tables_ready", False) or not getattr(self, "_fleet_check_done", False):
+                self._fleet_check_done = True
+                try:
+                    payload = {
+                        "device_id": device.device_id,
+                        "hostname": device.hostname,
+                        "ip_address": device.ip_address,
+                        "mac_address": device.mac_address,
+                        "os_type": device.os_type,
+                        "os_version": device.os_version,
+                        "status": device.status.value,
+                        "risk_score": device.risk_score,
+                        "last_seen": _serialize_datetime(device.last_seen),
+                        "created_at": _serialize_datetime(device.created_at),
+                        "metadata": device.metadata,
+                    }
+                    self.supabase_client.table("soar_devices").upsert(payload).execute()
+                    self.fleet_tables_ready = True
+                except Exception as exc:
+                    if "soar_devices" in str(exc) or "404" in str(exc) or "PGRST205" in str(exc):
+                        self.fleet_tables_ready = False
+                    logger.debug("Failed saving device to Supabase: %s", exc)
 
     def get_device(self, device_id: str) -> DeviceRecord | None:
         """Fetch device by ID."""
@@ -625,7 +650,7 @@ class DatabaseService:
             )
             conn.commit()
 
-        if self.using_supabase and self.supabase_client:
+        if self.using_supabase and self.supabase_client and getattr(self, "fleet_tables_ready", False):
             try:
                 payload = {
                     "event_id": event.event_id,
@@ -663,9 +688,24 @@ class DatabaseService:
     # -------------------------------------------------------------------------
 
     def save_threat(self, threat: ThreatRecord) -> None:
-        """Save or update an active threat finding."""
+        """Save or update an active threat finding (deduplicated per device, title, target)."""
+        effective_id = threat.threat_id
         with sqlite3.connect(settings.SQLITE_DB_PATH) as conn:
             cursor = conn.cursor()
+            if threat.status == ThreatStatus.ACTIVE:
+                cursor.execute(
+                    """
+                    SELECT threat_id FROM soar_threats
+                    WHERE device_id = ? AND title = ? AND target = ? AND status = 'active'
+                    ORDER BY created_at DESC LIMIT 1
+                    """,
+                    (threat.device_id, threat.title, threat.target),
+                )
+                existing = cursor.fetchone()
+                if existing and existing[0]:
+                    effective_id = existing[0]
+                    threat.threat_id = effective_id
+
             cursor.execute(
                 """
                 INSERT INTO soar_threats (
@@ -680,10 +720,11 @@ class DatabaseService:
                     mitre_technique = excluded.mitre_technique,
                     target = excluded.target,
                     evidence = excluded.evidence,
+                    created_at = excluded.created_at,
                     resolved_at = excluded.resolved_at
                 """,
                 (
-                    threat.threat_id,
+                    effective_id,
                     threat.device_id,
                     threat.title,
                     threat.category,
@@ -699,10 +740,10 @@ class DatabaseService:
             )
             conn.commit()
 
-        if self.using_supabase and self.supabase_client:
+        if self.using_supabase and self.supabase_client and getattr(self, "fleet_tables_ready", False):
             try:
                 payload = {
-                    "threat_id": threat.threat_id,
+                    "threat_id": effective_id,
                     "device_id": threat.device_id,
                     "title": threat.title,
                     "category": threat.category,
@@ -764,14 +805,69 @@ class DatabaseService:
             )
             conn.commit()
 
+        if self.using_supabase and self.supabase_client and getattr(self, "fleet_tables_ready", False):
+            try:
+                self.supabase_client.table("soar_threats").update(
+                    {"status": status.value, "resolved_at": res_str}
+                ).eq("threat_id", threat_id).execute()
+            except Exception as exc:
+                logger.debug("Failed updating threat status in Supabase: %s", exc)
+
+    def resolve_stale_agent_threats(self, device_id: str, active_pairs: set[tuple[str, str]]) -> int:
+        """Resolve active posture-scan threats (THR-*) no longer present on the host."""
+        resolved_count = 0
+        now_str = _serialize_datetime(datetime.now(timezone.utc))
+        stale_ids: list[str] = []
+        with sqlite3.connect(settings.SQLITE_DB_PATH) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT threat_id, title, target FROM soar_threats WHERE device_id = ? AND status = 'active' AND threat_id LIKE 'THR-%'",
+                (device_id,),
+            )
+            for row in cursor.fetchall():
+                if (row["title"], row["target"]) not in active_pairs:
+                    stale_ids.append(row["threat_id"])
+            if stale_ids:
+                cursor.executemany(
+                    "UPDATE soar_threats SET status = 'resolved', resolved_at = ? WHERE threat_id = ?",
+                    [(now_str, tid) for tid in stale_ids],
+                )
+                conn.commit()
+                resolved_count = len(stale_ids)
+
+        if stale_ids and self.using_supabase and self.supabase_client and getattr(self, "fleet_tables_ready", False):
+            for tid in stale_ids:
+                try:
+                    self.supabase_client.table("soar_threats").update(
+                        {"status": "resolved", "resolved_at": now_str}
+                    ).eq("threat_id", tid).execute()
+                except Exception:
+                    pass
+        return resolved_count
+
     # -------------------------------------------------------------------------
     # Vulnerabilities Persistence
     # -------------------------------------------------------------------------
 
     def save_vulnerability(self, vuln: VulnerabilityRecord) -> None:
-        """Save or update a discovered vulnerability."""
+        """Save or update a discovered vulnerability (deduplicated per device, CVE, software, version)."""
+        effective_id = vuln.vuln_id
         with sqlite3.connect(settings.SQLITE_DB_PATH) as conn:
             cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT vuln_id FROM soar_vulnerabilities
+                WHERE device_id = ? AND cve_id = ? AND software_name = ? AND installed_version = ?
+                LIMIT 1
+                """,
+                (vuln.device_id, vuln.cve_id, vuln.software_name, vuln.installed_version),
+            )
+            existing = cursor.fetchone()
+            if existing and existing[0]:
+                effective_id = existing[0]
+                vuln.vuln_id = effective_id
+
             cursor.execute(
                 """
                 INSERT INTO soar_vulnerabilities (
@@ -785,10 +881,11 @@ class DatabaseService:
                     cvss_score = excluded.cvss_score,
                     severity = excluded.severity,
                     description = excluded.description,
-                    status = excluded.status
+                    status = excluded.status,
+                    detected_at = excluded.detected_at
                 """,
                 (
-                    vuln.vuln_id,
+                    effective_id,
                     vuln.device_id,
                     vuln.cve_id,
                     vuln.title,
@@ -804,10 +901,10 @@ class DatabaseService:
             )
             conn.commit()
 
-        if self.using_supabase and self.supabase_client:
+        if self.using_supabase and self.supabase_client and getattr(self, "fleet_tables_ready", False):
             try:
                 payload = {
-                    "vuln_id": vuln.vuln_id,
+                    "vuln_id": effective_id,
                     "device_id": vuln.device_id,
                     "cve_id": vuln.cve_id,
                     "title": vuln.title,
@@ -823,6 +920,36 @@ class DatabaseService:
                 self.supabase_client.table("soar_vulnerabilities").upsert(payload).execute()
             except Exception as exc:
                 logger.debug("Failed saving vulnerability to Supabase: %s", exc)
+
+    def resolve_stale_vulnerabilities(self, device_id: str, current_keys: set[tuple[str, str, str]]) -> int:
+        """Mark previously open vulnerabilities as resolved when no longer detected."""
+        stale_ids: list[str] = []
+        with sqlite3.connect(settings.SQLITE_DB_PATH) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT vuln_id, cve_id, software_name, installed_version FROM soar_vulnerabilities WHERE device_id = ? AND status = 'open'",
+                (device_id,),
+            )
+            for row in cursor.fetchall():
+                if (row["cve_id"], row["software_name"], row["installed_version"]) not in current_keys:
+                    stale_ids.append(row["vuln_id"])
+            if stale_ids:
+                cursor.executemany(
+                    "UPDATE soar_vulnerabilities SET status = 'resolved' WHERE vuln_id = ?",
+                    [(vid,) for vid in stale_ids],
+                )
+                conn.commit()
+
+        if stale_ids and self.using_supabase and self.supabase_client and getattr(self, "fleet_tables_ready", False):
+            for vid in stale_ids:
+                try:
+                    self.supabase_client.table("soar_vulnerabilities").update(
+                        {"status": "resolved"}
+                    ).eq("vuln_id", vid).execute()
+                except Exception:
+                    pass
+        return len(stale_ids)
 
     def list_vulnerabilities(
         self, device_id: str | None = None, status: str | None = None, limit: int = 100
@@ -850,7 +977,7 @@ class DatabaseService:
     # -------------------------------------------------------------------------
 
     def save_playbook_run(self, run: PlaybookRunRecord) -> None:
-        """Record a playbook execution or simulation run."""
+        """Record a playbook execution run."""
         with sqlite3.connect(settings.SQLITE_DB_PATH) as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -881,7 +1008,7 @@ class DatabaseService:
             )
             conn.commit()
 
-        if self.using_supabase and self.supabase_client:
+        if self.using_supabase and self.supabase_client and getattr(self, "fleet_tables_ready", False):
             try:
                 payload = {
                     "run_id": run.run_id,
@@ -974,7 +1101,7 @@ class DatabaseService:
             decision_reason=record.get("decision_reason"),
             rollback_simulation=rollback_data,
             execution_result=exec_data,
-            mode=record.get("mode", "simulation"),
+            mode=record.get("mode", "real"),
         )
 
     @staticmethod

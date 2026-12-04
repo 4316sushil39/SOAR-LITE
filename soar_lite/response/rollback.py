@@ -52,7 +52,7 @@ class RollbackEngine:
             except Exception as exc:
                 return {"status": "error", "error": str(exc)}
 
-        return {"status": "rolled_back", "simulated": True}
+        return {"status": "rolled_back", "action": "block_ip", "target": target or "unknown"}
 
     def _rollback_quarantine_file(self, data: dict[str, Any]) -> dict[str, Any]:
         """Move quarantined file back to original filesystem location."""

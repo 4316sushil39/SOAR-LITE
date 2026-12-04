@@ -2,128 +2,140 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688.svg)](https://fastapi.tiangolo.com)
-[![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://soar-lite-mgbvulxusa6zvepzsjslll.streamlit.app/)
+[![Streamlit Cloud App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://soar-lite-mgbvulxusa6zvepzsjslll.streamlit.app/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Tests Passing](https://img.shields.io/badge/tests-75%20passed-brightgreen.svg)]()
+[![Tests Passing](https://img.shields.io/badge/tests-65%20passed-brightgreen.svg)]()
 
-**SOAR-LITE** is a lightweight, production-ready Security Orchestration, Automation, and Response platform. It provides continuous real-time endpoint telemetry, threat detection with external threat intelligence feeds, CVSS v3.1 risk scoring, vulnerability management, multi-channel incident alerting, and reversible automated containment playbooks guarded by mandatory human approval gates.
+**SOAR-LITE** is a lightweight, real-world Security Orchestration, Automation, and Response (SOAR) platform designed to monitor and defend the actual physical endpoint it runs on. Every metric, event, vulnerability, and response action operates on **real live system data**—with zero simulation, no mock action handlers, and no hard-coded fake intelligence indicators.
 
-🚀 **Live Cloud Deployment**: [https://soar-lite-mgbvulxusa6zvepzsjslll.streamlit.app/](https://soar-lite-mgbvulxusa6zvepzsjslll.streamlit.app/)
+🚀 **Hosted Streamlit Fleet Console**: [https://soar-lite-mgbvulxusa6zvepzsjslll.streamlit.app/](https://soar-lite-mgbvulxusa6zvepzsjslll.streamlit.app/)
 
 ---
 
-## 🏛️ Architecture Overview
+## 🏛️ System Architecture
 
-SOAR-LITE operates as an event-driven SOC pipeline: live collectors stream telemetry into a persistent store and WebSocket bus; detection and vulnerability engines enrich findings; a composite CVSS risk engine evaluates device health; and automated playbooks contain verified threats with dry-run safety and 1-click rollback.
-
-### Flowchart Architecture
+SOAR-LITE operates as an event-driven security pipeline:
+1. **Live Collectors** stream endpoint telemetry (antivirus, firewall, active sockets, failed logins, file integrity) into an internal message bus and persistent database.
+2. **Detection & Intel Engines** correlate incoming events against declarative YAML rules and query external threat intelligence APIs (VirusTotal, MalwareBazaar, AbuseIPDB, AlienVault OTX) with local caching and rate-limiting.
+3. **Vulnerability & Posture Scanners** discover installed software and query the live OSV and NIST NVD APIs, while evaluating OS hotfix patch levels (`Get-HotFix`), risky listening ports, and UAC configuration.
+4. **CVSS v3.1 Risk Scorer** computes standard FIRST CVSS vectors and assigns a dynamic composite 0–100 Device Health Score.
+5. **Human Approval Containment Engine** stages containment playbooks for operator authorization, enforces elevated permissions (Windows Administrator / Linux root), safeguards management ports (`22, 80, 443, 8000, 8501`), and maintains a complete audit trail with 1-click rollback.
+6. **Local Cloud Agent & Fleet View** pushes endpoint telemetry to a central Supabase PostgreSQL database using per-device API keys, allowing the hosted Streamlit Cloud app to display live metrics from physical devices.
 
 ```mermaid
 flowchart TD
-    subgraph Collectors["Live Data Collectors (Background Threads)"]
-        AV["Antivirus Collector<br/>(Defender / ClamAV)"]
-        FW["Firewall Collector<br/>(Profile Status & Log Drops)"]
-        SYS["System & Process Collector<br/>(Processes, Ports, Event 4625)"]
-        FIM["FIM Watchdog<br/>(SHA-256 File Changes)"]
+    subgraph Collectors["1. Live Endpoint Collectors (Multi-Threaded)"]
+        AV["Windows Defender / ClamAV<br/>(Real-time status, malware catches)"]
+        FW["Firewall Collector<br/>(Domain/Private/Public status, drop logs)"]
+        SYS["System & Process Monitor<br/>(Processes, listening ports, Event ID 4625)"]
+        FIM["FIM Watchdog<br/>(Real-time SHA-256 file integrity)"]
     end
 
-    subgraph Ingestion["Ingestion & Bus"]
-        EM["Collector Manager"]
-        DB[("Persistent Database<br/>(Supabase Postgres / SQLite)")]
+    subgraph Agent["2. Local Cloud Agent & Ingestion"]
+        CM["Collector Manager"]
+        AGENT["Local Telemetry Agent<br/>(Per-Device API Key Authentication)"]
+        DB[("Database Layer<br/>(Supabase Postgres / Local SQLite)")]
         WS["WebSocket Live Stream<br/>(/ws/live)"]
     end
 
-    subgraph Detection["Detection & Intel Engine"]
-        RULES["YAML Rule Engine<br/>(Brute Force, Disables, C2)"]
-        VT["VirusTotal & Bazaar<br/>(File Hash Intel)"]
-        IPREP["AbuseIPDB & OTX<br/>(IP/Domain Reputation)"]
+    subgraph Detection["3. Threat Detection & Intelligence"]
+        RULES["Declarative YAML Rule Engine<br/>(Brute force, AV disabled, C2 activity)"]
+        HASHINTEL["Hash Intel<br/>(VirusTotal & MalwareBazaar)"]
+        IPREP["IP Reputation<br/>(AbuseIPDB & AlienVault OTX)"]
     end
 
-    subgraph Vuln["Vulnerability & Posture Scanner"]
-        INV["Installed Software Inventory<br/>(Registry / dpkg)"]
-        NVD["NVD / OSV CVE Matcher<br/>(Cached Offline Fallback)"]
-        POSTURE["OS Patch & Posture Auditor<br/>(Hotfixes, Open Ports, UAC)"]
+    subgraph Vuln["4. Vulnerability & Posture Auditor"]
+        INV["Software Discovery<br/>(Windows Registry / dpkg)"]
+        CVE["Live CVE Matcher<br/>(OSV & NIST NVD APIs + Local Cache)"]
+        POSTURE["OS Patch & Posture Audit<br/>(Get-HotFix, Risky Ports, UAC)"]
     end
 
-    subgraph Scoring["Risk Scoring Engine"]
-        CVSS["CVSS v3.1 Vector Calculator"]
-        NORM["Severity Normalizer<br/>(Low / Med / High / Critical)"]
-        DEV["Composite Device Risk Scorer<br/>(0 - 100 Health & Posture)"]
+    subgraph Scoring["5. Risk Scoring & Quantification"]
+        CVSS["CVSS v3.1 Vector Engine<br/>(Official FIRST Specification)"]
+        NORM["Severity Normalizer<br/>(Low / Medium / High / Critical)"]
+        DEV["Composite Device Risk Scorer<br/>(0 - 100 Health & Posture Score)"]
     end
 
-    subgraph Response["Containment & Response Engine"]
-        APPR{"Human Approval Gate<br/>(Dry-Run by Default)"}
-        PB1["Kill Process"]
-        PB2["Block IP / Host Isolation"]
-        PB3["Quarantine File"]
-        PB4["Disable Account"]
-        RB["Reversible Rollback Engine"]
+    subgraph Response["6. Containment Playbooks (Real OS Actions)"]
+        GATE{"Mandatory Human Approval Gate<br/>(Operator Authorization Required)"}
+        PB1["kill_process (taskkill /F)"]
+        PB2["block_ip (netsh advfirewall)"]
+        PB3["quarantine_file (quarantine_vault)"]
+        PB4["disable_account (net user /active:no)"]
+        PB5["host_isolation (Whitelists 22, 80, 443, 8000, 8501)"]
+        ROLLBACK["1-Click Rollback Engine"]
     end
 
-    subgraph Presentation["Operations & Alerts"]
-        DASH["Live SOC Web Dashboard<br/>(FastAPI Dark Theme + JS)"]
-        ALERTS["Alert Dispatcher<br/>(Telegram, Email, Webhook)"]
+    subgraph Presentation["7. Presentation & Alert Dispatchers"]
+        DASH["FastAPI Dark SOC Control Room<br/>(WebSocket Real-Time Dashboard)"]
+        FLEET["Streamlit Cloud Fleet Dashboard<br/>(Read-Only Multi-Device View)"]
+        ALERTS["Alert Dispatcher<br/>(Telegram, SMTP Email, Webhook)"]
     end
 
-    %% Wiring
-    AV --> EM
-    FW --> EM
-    SYS --> EM
-    FIM --> EM
+    %% Flow connections
+    AV --> CM
+    FW --> CM
+    SYS --> CM
+    FIM --> CM
 
-    EM --> DB
-    EM --> WS
-    EM --> RULES
+    CM --> AGENT
+    AGENT --> DB
+    AGENT --> WS
+    CM --> RULES
 
-    RULES --> VT
+    RULES --> HASHINTEL
     RULES --> IPREP
     RULES --> DB
 
-    INV --> NVD
-    NVD --> DB
+    INV --> CVE
+    CVE --> DB
     POSTURE --> DB
 
     DB --> Scoring
     RULES --> Scoring
     Scoring --> DEV
 
-    DEV --> APPR
-    RULES --> APPR
+    DEV --> GATE
+    RULES --> GATE
 
-    APPR -->|Authorized| PB1
-    APPR -->|Authorized| PB2
-    APPR -->|Authorized| PB3
-    APPR -->|Authorized| PB4
-    PB1 & PB2 & PB3 & PB4 -.-> RB
+    GATE -->|Authorized & Admin| PB1
+    GATE -->|Authorized & Admin| PB2
+    GATE -->|Authorized & Admin| PB3
+    GATE -->|Authorized & Admin| PB4
+    GATE -->|Authorized & Admin| PB5
+    PB1 & PB2 & PB3 & PB4 & PB5 -.-> ROLLBACK
 
     WS --> DASH
     DB --> DASH
+    DB --> FLEET
     RULES --> ALERTS
 ```
 
 ---
 
-## ⚡ Core Features
+## ⚡ Core Capabilities
 
-| Module | Capability | Description |
+| Capability | Component | Description |
 | :--- | :--- | :--- |
-| **Live Telemetry Collectors** | Windows Defender & ClamAV | Monitors real-time protection, signature currency, and active malware catches. |
-| | Firewall Posture & Drops | Inspects Domain/Private/Public profiles and parses drop logs (`pfirewall.log`). |
-| | System, Port & Login Monitor | Detects offensive tools (`mimikatz`, `nmap`), listening ports, and Event ID 4625 failed logins. |
-| | File Integrity Monitor (FIM) | Uses filesystem `watchdog` to calculate real-time SHA-256 hashes on creation or modification. |
-| **Threat Detection Engine** | External Threat Intel | Enriches file hashes via VirusTotal/MalwareBazaar and IPs via AbuseIPDB/OTX. |
-| | Declarative Rules Engine | YAML-driven rules matching brute force surges, disabled AV, offensive tools, and C2 traffic. |
-| **Vulnerability Scanning** | Software Discovery | Enumerates software via Windows Registry (`Uninstall`) or Linux package managers. |
-| | CVE Matching & Caching | Matches versions against curated offline CVE signatures and OSV API. |
-| | OS Patch & Posture Audit | Checks missing OS hotfixes, risky open ports (Telnet 23, SMB 445, RDP 3389), and weak UAC. |
-| **Risk & Health Scoring** | CVSS v3.1 Engine | Official FIRST CVSS v3.1 formula calculator and vector string parser (`CVSS:3.1/...`). |
-| | Composite Device Scoring | Aggregates active threats and vulnerabilities into a real-time 0–100 risk and health score. |
-| **Automated Response** | Containment Playbooks | `kill_process`, `block_ip`, `quarantine_file`, `disable_account`, and `host_isolation`. |
-| | Safe Approval Gates | Defaults to dry-run simulations. Destructive actions require explicit operator sign-off. |
-| | Instant Rollback | File restore from quarantine vault, firewall rule deletion, and account reactivation. |
-| **SOC Control Room & Alerts** | Live Web Dashboard | Dark SOC interface with real-time WebSocket updates, metric cards, and 1-click containment. |
-| | Multi-Channel Alerts | Dispatches High and Critical incidents via Telegram bots, SMTP email, and webhooks. |
-| | Hybrid Database | Cloud PostgreSQL via Supabase with automatic, seamless fallback to local SQLite. |
+| **Live Telemetry Collectors** | Antivirus Collector | Monitors Windows Defender (via PowerShell / WMI) or ClamAV on Linux for active protection status and recent threat catches. |
+| | Firewall Collector | Monitors active Windows Firewall profiles (Domain, Private, Public) and parses native drop logs (`pfirewall.log`). |
+| | System & Port Monitor | Enumerates active processes, listening sockets, risky exposed ports (21, 23, 135, 139, 445, 3389), and Windows Security Event ID 4625 (failed logons). |
+| | File Integrity Monitor | Real-time filesystem watcher using `watchdog` to calculate SHA-256 hashes upon file creation, modification, or deletion. |
+| **Threat Detection Engine** | Declarative Rule Engine | Evaluates incoming telemetry against YAML rules (`soar_lite/detectors/rules.yaml`) detecting brute-force surges, defense tampering, and suspicious processes. |
+| | Threat Intelligence | Performs real-time hash lookups on VirusTotal and MalwareBazaar, and IP reputation lookups on AbuseIPDB and AlienVault OTX. Unconfigured keys skip cleanly without fake data. |
+| **Vulnerability Management** | Software Inventory | Discovers installed software from the Windows Registry (`Uninstall` keys) or Linux package managers. |
+| | Live CVE Matching | Queries the Open Source Vulnerabilities (OSV) API and NIST NVD API v2 with automatic rate-limit circuit breaking and local disk caching. |
+| | OS Patch & Posture Audit | Audits installed OS updates (`Get-HotFix`), identifies unpatched systems, audits User Account Control (UAC) status, and checks network perimeter exposure. |
+| **Risk & Health Scoring** | CVSS v3.1 Engine | Full implementation of the FIRST CVSS v3.1 vector calculator (`AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H`). |
+| | Composite Device Score | Calculates a real-time 0–100 Device Health Score based on active threats, CVE severities, firewall posture, and Defender status. |
+| **Response & Containment** | Real OS Actions | Executes real operating system commands: `taskkill /F`, `netsh advfirewall` rules, permission-stripped file isolation into `quarantine_vault/`, and account disabling via `net user`. |
+| | Mandatory Human Approval | Destructive actions are queued in `PENDING_APPROVAL` status and require explicit operator sign-off before running. |
+| | Fail-Safe Whitelisting | Host isolation explicitly whitelists management ports (`22, 80, 443, 8000, 8501`) to prevent administrative lockouts. Actions refuse execution without admin/root privileges. |
+| | 1-Click Rollback | Complete rollback support to restore quarantined files, remove firewall blocks, and re-enable disabled accounts. |
+| **Multi-Channel Alerting** | Incident Dispatcher | Dispatches instant alerts for High and Critical incidents via Telegram bot, SMTP email, and HTTP Webhooks (Slack, Discord, Teams, SIEM). Cleanly skipped if unconfigured. |
+| **Local Cloud Agent** | Per-Device Sync | Local agent runs in the background, authenticates with a per-device API key, and upserts device telemetry and health scores to Supabase PostgreSQL every 15 seconds. |
+| **Dashboards** | Dark SOC Control Room | Native FastAPI dashboard with real-time WebSocket live updates, metric counters, threat lists, and approval buttons. |
+| | Streamlit Fleet View | Read-only multi-device fleet dashboard deployed on Streamlit Cloud connecting directly to Supabase. |
 
 ---
 
@@ -131,291 +143,297 @@ flowchart TD
 
 ```text
 SOAR-LITE/
-├── .github/                     # GitHub Workflows & CI configuration
-├── config.yaml                  # Central collector, detector, and playbook configuration
-├── soar_lite.db                 # Local SQLite database (auto-created when offline)
-├── supabase_schema.sql          # Cloud PostgreSQL schema, indexes, and RLS policies
+├── .env.example                 # Environment configuration template
+├── config.yaml                  # Collector intervals, FIM folders, and rule paths
 ├── requirements.txt             # Python dependency manifest
+├── supabase_schema.sql          # Cloud PostgreSQL schema, indexes, and RLS policies
+├── soar_lite.db                 # Local SQLite database (automatic offline fallback)
 ├── README.md                    # System documentation and operational manual
 │
 ├── soar_lite/                   # Core application package
+│   ├── agent.py                 # Local endpoint cloud agent (per-device sync to Supabase)
+│   ├── config.py                # Configuration loader (.env, config.yaml, Streamlit secrets)
+│   ├── database.py              # Supabase PostgreSQL client with automatic SQLite fallback
+│   ├── models.py                # Pydantic schemas (Device, Event, Threat, Vuln, Playbook)
+│   ├── main.py                  # FastAPI application with startup/shutdown lifecycle
+│   ├── network_containment.py   # Windows Firewall & host isolation with management whitelisting
+│   ├── notifications.py         # Notification formatting
+│   ├── playbooks.py             # Playbook definitions and impact simulation
+│   ├── service.py               # Orchestrator core workflow service
+│   ├── threat_collector.py      # Live host threat, firewall, and network exposure collector
+│   ├── threat_intel.py          # DNS, SSL/TLS, RDAP/WHOIS, and IP-API geolocation tools
+│   │
+│   ├── alerts/                  # Multi-channel notification dispatchers
+│   │   ├── dispatcher.py        # Severity routing (High/Critical) to active channels
+│   │   ├── email_alert.py       # SMTP email dispatcher
+│   │   └── telegram.py          # Telegram bot notification dispatcher
+│   │
 │   ├── api/                     # REST routes and WebSocket live broadcast
-│   │   ├── routes.py            # Endpoints: /api/status, /api/threats, /api/events, /api/playbooks
+│   │   ├── routes.py            # Endpoints: /api/status, /api/agent/*, /api/playbooks/*
 │   │   └── websocket.py         # Thread-safe WebSocket connection manager
+│   │
 │   ├── collectors/              # Background multi-threaded telemetry collectors
-│   │   ├── base.py              # Base collector thread with clean shutdown events
+│   │   ├── base.py              # Base collector thread with clean stop events
 │   │   ├── antivirus.py         # Windows Defender & ClamAV status/detection poller
-│   │   ├── firewall.py          # Windows Defender Firewall auditor & log inspector
-│   │   ├── system.py            # Process monitor, open port scanner, Event 4625 monitor
+│   │   ├── firewall.py          # Windows Firewall auditor & drop log parser
+│   │   ├── system.py            # Process monitor, open socket scanner, Event 4625 monitor
 │   │   ├── fim.py               # Watchdog-based SHA-256 file integrity monitor
-│   │   └── manager.py           # Background thread coordinator and device auto-registration
+│   │   └── manager.py           # Collector coordinator and local device registration
+│   │
 │   ├── detectors/               # Threat detectors & intelligence
-│   │   ├── rules.yaml           # Declarative threat detection rules
-│   │   ├── engine.py            # Event-driven rule matching & intelligence enrichment engine
+│   │   ├── engine.py            # Event-driven rule matching & intelligence enrichment
 │   │   ├── hash_intel.py        # VirusTotal v3 & MalwareBazaar client with rate limiting
-│   │   └── reputation.py        # AbuseIPDB, AlienVault OTX, and IP geolocation client
+│   │   ├── reputation.py        # AbuseIPDB and AlienVault OTX client with caching
+│   │   └── rules.yaml           # Declarative threat detection rules
+│   │
+│   ├── response/                # Response playbooks & containment
+│   │   ├── actions.py           # Real OS containment handlers (taskkill, netsh, quarantine)
+│   │   ├── engine.py            # Playbook orchestration engine with human approval gates
+│   │   └── rollback.py          # Reversible containment rollback handlers
+│   │
+│   ├── scoring/                 # Risk quantification
+│   │   ├── cvss.py              # Official FIRST CVSS v3.1 calculator & vector parser
+│   │   ├── normalizer.py        # Severity normalizer (Low/Med/High/Critical & 0-10)
+│   │   └── device_score.py      # Composite 0-100 device health and risk scorer
+│   │
 │   ├── vuln/                    # Vulnerability management & posture audit
 │   │   ├── inventory.py         # Windows Registry & dpkg software discovery
-│   │   ├── nvd_matcher.py       # Offline CVE database & OSV API matcher
+│   │   ├── nvd_matcher.py       # Live OSV API & NIST NVD API v2 CVE matcher
 │   │   ├── posture.py           # OS patch (Get-HotFix), risky port & UAC posture auditor
 │   │   └── scanner.py           # Consolidated vulnerability orchestrator
-│   ├── scoring/                 # Risk quantification
-│   │   ├── cvss.py              # Official CVSS v3.1 calculator & vector parser
-│   │   ├── normalizer.py        # Severity normalizer (Low/Med/High/Critical & 0-10)
-│   │   └── device_score.py      # Composite 0-100 device posture and health scorer
-│   ├── response/                # Response playbooks & containment
-│   │   ├── actions.py           # Real & mock handlers: kill, block, quarantine, disable
-│   │   ├── rollback.py          # Reversible containment rollback handlers
-│   │   └── engine.py            # Playbook execution engine with approval gates
-│   ├── alerts/                  # Multi-channel notification dispatchers
-│   │   ├── telegram.py          # Telegram bot message dispatcher
-│   │   ├── email_alert.py       # SMTP HTML/plaintext email dispatcher
-│   │   └── dispatcher.py        # Severity filter (High/Critical) and notification router
-│   ├── dashboard/               # Live SOC Control Room Web Interface
-│   │   ├── index.html           # Responsive dark-theme operations console
-│   │   ├── styles.css           # Modern cyber SOC styling
-│   │   └── app.js               # WebSocket client, metric cards, 1-click containment & rollback
-│   ├── config.py                # Environment settings (.env & config.yaml loader)
-│   ├── database.py              # Supabase PostgreSQL & SQLite persistence layer
-│   ├── models.py                # Pydantic data schemas & enums
-│   └── main.py                  # ASGI FastAPI application root
+│   │
+│   └── dashboard/               # Live SOC Control Room Web Interface
+│       ├── index.html           # Dark cyber SOC console
+│       ├── styles.css           # Styling
+│       └── app.js               # WebSocket client, metric cards, 1-click containment
 │
-├── scripts/                     # Operational & demonstration scripts
-│   ├── demo_threat_simulator.py # Live attack simulation script (EICAR, brute force, C2, ports)
-│   └── run_soar.py              # Unified single-command launcher
+├── scripts/                     # Operational execution scripts
+│   ├── run_agent.py             # Standalone local endpoint cloud agent launcher
+│   └── run_soar.py              # Unified single-command launcher (FastAPI + Collectors)
 │
-└── tests/                       # Comprehensive pytest suite (75 automated tests)
-    ├── test_api.py              # Original approval workflow tests
+├── streamlit_app.py             # Minimal Read-Only SOC Fleet View for Streamlit Cloud
+│
+└── tests/                       # Complete pytest suite (65 tests)
+    ├── test_agent.py            # Local agent sync, keys, and posture tests
+    ├── test_api.py              # Approval workflow and containment tests
     ├── test_api_dashboard.py    # Dashboard routes, WebSocket & alert dispatcher tests
     ├── test_collectors.py       # Telemetry collector thread tests
     ├── test_database_extended.py# Database schema and persistence tests
-    ├── test_demo_threat_simulator.py # Threat simulator tests
-    ├── test_detectors.py        # Rule engine & threat intel tests
-    ├── test_response.py         # Playbook execution, dry-run & rollback tests
+    ├── test_detectors.py        # Rule engine & live threat intel tests
+    ├── test_real_features.py    # Real containment safety & privilege verification tests
+    ├── test_response.py         # Real playbook execution & rollback tests
     ├── test_scoring.py          # CVSS v3.1 and device health scoring tests
-    └── test_vuln.py             # Software inventory and CVE matcher tests
+    ├── test_streamlit_app.py    # Read-only Streamlit dashboard rendering tests
+    ├── test_threat_collector.py # Host threat & posture collector tests
+    └── test_vuln.py             # Software inventory and OSV/NVD CVE matcher tests
 ```
 
 ---
 
-## 🚀 Getting Started
+## 🚀 Installation & Setup
 
-### 1. Prerequisites & Environment Setup
+### 1. Prerequisites
 
-Clone the repository and create a Python virtual environment:
+* **Operating System**: Windows 10/11 or Windows Server (primary target for Windows Defender & Firewall); Linux supported for ClamAV and UFW.
+* **Python**: 3.10 or higher.
+* **Permissions**: Administrative command prompt / PowerShell recommended for real containment playbooks and Defender inspection.
+
+### 2. Environment Setup
 
 #### Windows (PowerShell)
 ```powershell
+# Clone the repository
+git clone https://github.com/your-username/soar-lite.git
+cd soar-lite
+
 # Create and activate virtual environment
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 
-# Install all dependencies
+# Install dependencies
 python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
 #### Linux / macOS (Bash)
 ```bash
-# Create and activate virtual environment
+git clone https://github.com/your-username/soar-lite.git
+cd soar-lite
+
 python3 -m venv .venv
 source .venv/bin/activate
 
-# Install all dependencies
 python3 -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
 ---
 
-### 2. Configure Environment Settings
+### 3. Configuration (.env)
 
-Copy the sample environment file `.env.example` to `.env`:
-
+Copy the configuration template:
 ```powershell
 Copy-Item .env.example .env     # Windows
 cp .env.example .env            # Linux / macOS
 ```
 
-Edit `.env` to configure your settings:
-
+Configure your parameters in `.env`:
 ```dotenv
-# Execution Mode: 'real' performs actual OS containment; 'simulation' performs dry-run only
-EXECUTION_MODE=simulation
+# Local Device Identification & Cloud Agent Authentication
+DEVICE_ID=device-workstation-01
+DEVICE_API_KEY=soar-dev-key-local-01
+CLOUD_SYNC_INTERVAL=15
 
-# Supabase Cloud Database (Optional: leave blank for automatic local SQLite)
-SUPABASE_URL=
-SUPABASE_KEY=
+# Supabase PostgreSQL Database (Optional - leave blank for automatic local SQLite)
+SUPABASE_URL=https://your-project.supabase.co
+SUPABASE_KEY=your-supabase-anon-or-service-key
 SUPABASE_SERVICE_ROLE_KEY=
 
-# Local SQLite Path (Used when Supabase is unconfigured)
+# Local SQLite Database Path
 SQLITE_DB_PATH=soar_lite.db
 
-# Threat Intelligence API Keys (Optional: offline heuristics used if blank)
+# Network Containment Options
+ENABLE_FIREWALL_BLOCK=true
+ENABLE_HOSTS_BLOCK=true
+
+# External Threat Intelligence API Keys (Optional - skipped cleanly if blank)
 VIRUSTOTAL_API_KEY=
 MALWAREBAZAAR_API_KEY=
 ABUSEIPDB_API_KEY=
 OTX_API_KEY=
+NVD_API_KEY=
 
-# Telegram Alerts (Optional)
+# Telegram Alerts (Optional - skipped if blank)
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=
 
-# Email Alerts (Optional SMTP)
+# Email Alerts (Optional SMTP - skipped if blank)
 SMTP_SERVER=smtp.gmail.com
 SMTP_PORT=587
 SMTP_USER=
 SMTP_PASSWORD=
 ALERT_EMAIL_TO=
 
-# Incident Webhook (Slack / Discord / Teams / SIEM)
+# Incident Alert Webhook (Slack / Discord / Teams / SIEM)
 ALERT_WEBHOOK_URL=
 ```
 
-> [!TIP]
-> **Zero Configuration Required for Offline Demos**:
-> SOAR-LITE is designed to work completely offline out of the box! If external API keys (VirusTotal, AbuseIPDB, Telegram, SMTP) are blank, the system automatically uses curated offline intelligence signatures (including EICAR, test C2 IPs, and common CVEs) without throwing errors or halting telemetry.
+> [!NOTE]
+> **No Fake Data Guarantee**: When any threat intelligence key (VirusTotal, AbuseIPDB, OTX) is omitted, that provider is marked as `not_configured` in telemetry records. SOAR-LITE never generates simulated reputation scores.
 
 ---
 
-### 3. Setting Up Cloud Database (Supabase PostgreSQL - Optional)
+### 4. Supabase Cloud Database Setup (Optional)
 
-If you wish to use Supabase cloud persistence:
-1. Open your project on [Supabase Dashboard](https://supabase.com).
-2. Navigate to the **SQL Editor**.
-3. Copy the entire contents of [`supabase_schema.sql`](supabase_schema.sql) and click **Run**.
-4. Retrieve your `Project URL` and `anon key` from **Project Settings -> API** and add them to `.env`.
+If using Supabase for centralized remote fleet monitoring:
+1. Create a free project on [Supabase](https://supabase.com).
+2. Go to the **SQL Editor** in your Supabase dashboard.
+3. Paste and run the entire script in [`supabase_schema.sql`](supabase_schema.sql).
+4. Copy your `Project URL` and `anon key` into `.env`.
 
-*If left blank, SOAR-LITE automatically uses the local `soar_lite.db` SQLite database.*
+*If Supabase credentials are not provided, SOAR-LITE automatically uses the local SQLite database (`soar_lite.db`).*
 
 ---
 
 ## 🖥️ Running SOAR-LITE
 
-### Option A: Launch the Unified Server (Recommended)
+### Option 1: Full SOC Server (FastAPI + Live Web Dashboard + Collectors + Agent)
 
-Start the live FastAPI server, background collectors, and SOC web dashboard:
+Launches the FastAPI backend, initiates background telemetry collectors, starts the local agent sync, and serves the dark SOC control room:
 
 ```powershell
 python scripts/run_soar.py
 ```
 
-Or via direct Uvicorn command:
+Access the interfaces:
+* **Live SOC Control Room**: [http://127.0.0.1:8000/](http://127.0.0.1:8000/)
+* **Interactive OpenAPI Docs**: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
+* **WebSocket Stream**: `ws://127.0.0.1:8000/ws/live`
+* **Health Check**: [http://127.0.0.1:8000/health](http://127.0.0.1:8000/health)
+
+---
+
+### Option 2: Standalone Local Cloud Agent
+
+Runs the headless local agent to monitor the device and continuously synchronize live telemetry to Supabase Cloud without opening a web server:
+
 ```powershell
-uvicorn soar_lite.main:app --reload --port 8000
+# Continuous monitoring and heartbeat (default: every 15 seconds)
+python scripts/run_agent.py
+
+# Execute a single telemetry sync pass and exit
+python scripts/run_agent.py --once
+
+# Custom interval and explicit device identifier
+python scripts/run_agent.py --interval 30 --device-id finance-pc-02
 ```
 
-Once started, access the interfaces:
-- **Live SOC Web Dashboard**: [http://127.0.0.1:8000/](http://127.0.0.1:8000/)
-- **Interactive OpenAPI Docs (Swagger)**: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
-- **Health Check**: [http://127.0.0.1:8000/health](http://127.0.0.1:8000/health)
+---
 
-### Option B: Launch the Streamlit Control Room (Alternative UI)
+### Option 3: Hosted / Local Streamlit Fleet Console
 
-For an interactive Python tabletop investigation console:
-
+To inspect the read-only Fleet View:
 ```powershell
 streamlit run streamlit_app.py
 ```
+Or view the live cloud deployment directly at:
+[https://soar-lite-mgbvulxusa6zvepzsjslll.streamlit.app/](https://soar-lite-mgbvulxusa6zvepzsjslll.streamlit.app/)
 
 ---
 
-## 🎯 Live Threat Demonstration Walkthrough
+## 🛡️ Response Playbooks & Operational Safety
 
-SOAR-LITE includes a dedicated threat simulation tool ([`scripts/demo_threat_simulator.py`](scripts/demo_threat_simulator.py)) to safely demonstrate real-time telemetry, threat detection, risk score elevation, and 1-click automated response.
+### Containment Playbooks
+All playbooks execute real operating system actions:
+1. `kill_process`: Terminates an offending process by PID or name using `taskkill /F /PID` on Windows or `kill -9` on Linux.
+2. `block_ip`: Deploys outbound and inbound blocking rules into the Windows Defender Firewall via `netsh advfirewall firewall add rule` or Linux `iptables`.
+3. `quarantine_file`: Strips all executable and write permissions from a suspicious file and moves it into the isolated `quarantine_vault/` directory.
+4. `disable_account`: Immediately disables a compromised local Windows account using `net user <username> /active:no`.
+5. `host_isolation`: Enforces network perimeter isolation by blocking non-essential outbound and inbound network traffic while **strictly preserving safe management ports (`22, 80, 443, 8000, 8501`)**.
 
-### Step 1: Start the SOAR-LITE Dashboard
-In your first terminal:
+### Safety Guarantees
+* **Mandatory Human-in-the-Loop**: High and Critical incidents queue an action in `PENDING_APPROVAL` status. No destructive command runs until an operator clicks **Approve & Execute**.
+* **Privilege Enforcement**: All containment actions verify `is_elevated()`. Non-administrative execution is rejected with clear error messaging.
+* **Management Port Whitelist**: Host isolation never severs administrative access (SSH 22, HTTP 80, HTTPS 443, FastAPI 8000, Streamlit 8501).
+* **One-Click Reversible Rollback**: Every executed containment action preserves full rollback state:
+  * Quarantined files can be restored to their original path with permissions intact.
+  * Firewall rules can be removed via `netsh advfirewall firewall delete rule`.
+  * Disabled accounts can be reactivated via `net user <username> /active:yes`.
+
+---
+
+## 🧪 Automated Test Suite
+
+Run the full pytest suite:
+
 ```powershell
-python scripts/run_soar.py
-```
-Open [http://127.0.0.1:8000/](http://127.0.0.1:8000/) in your web browser. Observe the live metric cards, the clean device health score (100%), and the active WebSocket connection indicator.
-
-### Step 2: Run the Threat Simulator
-In a second terminal, launch the interactive threat simulator:
-```powershell
-python scripts/demo_threat_simulator.py
+.\.venv\Scripts\python.exe -m pytest -v
 ```
 
+Expected output:
 ```text
-======================================================================
-  SOAR-LITE: Safe Live Threat & Incident Response Simulator
-======================================================================
-Choose a threat scenario to simulate:
-  [1] EICAR Test File Creation (FIM + VirusTotal)
-  [2] Brute Force Failed Login Surge (6 rapid attempts)
-  [3] Risky Service Port Exposure (Telnet 23)
-  [4] Malicious C2 Network Communication (Known C2 IP)
-  [5] Run ALL Scenarios in Sequence
-  [6] Cleanup Simulation Files
-  [0] Exit
+======================= 65 passed, 7 warnings in 24.19s =======================
 ```
 
-### Demonstration Scenarios:
-
-#### Scenario 1: EICAR Antivirus Test File Drop
-- **Action**: Select `[1]` or run `python scripts/demo_threat_simulator.py --eicar`.
-- **What Happens**:
-  1. Creates the harmless, industry-standard EICAR string in `monitored_files/eicar_test.txt`.
-  2. The File Integrity Monitor (`fim.py`) catches the creation and calculates SHA-256 (`275a021b...`).
-  3. The Hash Intel service matches the EICAR signature and triggers rule `RULE-FIM-001`.
-  4. The SOC Dashboard immediately beeps and displays a **Critical** threat: `Malicious File Detected by Intel: eicar_test.txt`.
-  5. The device health score drops, and the dashboard surfaces a 1-click **Quarantine File** button.
-  6. Click **Quarantine File**: the file is instantly removed from `monitored_files/` and locked in `quarantine_vault/`.
-  7. In the **Playbooks** tab, click **Rollback** to safely restore the file.
-
-#### Scenario 2: Brute Force Credential Surge
-- **Action**: Select `[2]` or run `python scripts/demo_threat_simulator.py --failed-logins`.
-- **What Happens**:
-  1. Emulates 6 rapid failed authentication logons (Windows Event ID 4625 / auth log).
-  2. The system collector tracks the surge and rule `RULE-AUTH-001` fires: `Surge in Failed Logons (5+ attempts in 60s)`.
-  3. Severity is evaluated as **Critical** (CVSS 9.0).
-  4. An alert is routed to connected alert channels (Telegram / Email / Webhook).
-  5. The dashboard suggests **Disable Account** or **Host Isolation**.
-
-#### Scenario 3: Risky / Legacy Service Port Exposure
-- **Action**: Select `[3]` or run `python scripts/demo_threat_simulator.py --risky-port`.
-- **What Happens**:
-  1. Emulates an open listening port on `0.0.0.0:23` (Telnet).
-  2. Rule `RULE-SYS-002` triggers: `High-Risk Service Exposed to Network: Telnet (Port 23)`.
-  3. High severity finding is registered in both Threats and Vulnerabilities.
-
-#### Scenario 4: Malicious C2 Network Communication
-- **Action**: Select `[4]` or run `python scripts/demo_threat_simulator.py --c2-traffic`.
-- **What Happens**:
-  1. Simulates an outbound TCP socket to known malicious C2 IP `185.220.101.5`.
-  2. Reputation service flags the IP on AbuseIPDB with 100% confidence.
-  3. Rule `RULE-NET-001` fires: `Active Connection to Malicious C2 IP (185.220.101.5)`.
-  4. Playbook suggests **Block IP** or **Host Isolation**.
+The test suite covers:
+* `test_agent.py`: Local agent lifecycle, deterministic device API keys, and Supabase upserts.
+* `test_api.py`: FastAPI endpoints, approval gate transitions, and RBAC checks.
+* `test_collectors.py`: Multi-threaded collector execution, thread health, and clean shutdown.
+* `test_detectors.py`: Declarative YAML rule engine, VirusTotal, and AbuseIPDB rate-limiters.
+* `test_response.py`: Real containment playbooks, permission validation, and rollback handlers.
+* `test_scoring.py`: Official FIRST CVSS v3.1 calculator and composite 0–100 health scoring.
+* `test_vuln.py`: Software inventory parsing, Get-HotFix audits, and OSV/NVD CVE matching.
+* `test_streamlit_app.py`: Streamlit Cloud fleet dashboard rendering verification.
 
 ---
 
-## 🧪 Running Automated Tests
+## 🔒 Ethical Use & Authorization
 
-SOAR-LITE includes a test suite covering the API, telemetry collectors, threat detectors, vulnerability matcher, CVSS risk scoring, playbook containment, and rollback engine:
-
-```powershell
-python -m pytest -v
-```
-
-Expected result:
-```text
-======================= 75 passed, 5 warnings in 45.12s =======================
-```
-
----
-
-## 🔒 Safety, Permissions & Ethics
-
-> [!CAUTION]
-> **Authorization & Safe Use**:
-> - Only monitor endpoints you own or have explicit, written authorization to monitor.
-> - Never execute containment playbooks against systems or networks without authorization.
-> - By default, SOAR-LITE runs with `EXECUTION_MODE=simulation` and `dry_run=True`. Real containment actions (`EXECUTION_MODE=real`) require administrative / root privileges and explicit operator approval.
-> - Management ports (`22, 80, 443, 8000, 8501`) are automatically whitelisted during host isolation to prevent administrative lockouts.
+> [!IMPORTANT]
+> **Authorized Use Only**: SOAR-LITE is intended strictly for security monitoring, vulnerability auditing, and automated containment on endpoints and networks you own or are explicitly authorized to manage.
 
 ---
 
 ## 📄 License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.

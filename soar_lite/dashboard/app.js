@@ -60,7 +60,7 @@ function handleStreamMessage(msg) {
   } else if (msg.type === "new_threat") {
     fetchFullState();
   } else if (msg.type === "device_update") {
-    updateDeviceMetrics(msg.data);
+    updateDashboardMetrics(msg.data);
   }
 }
 
@@ -117,6 +117,12 @@ function updateDashboardMetrics(status) {
 
 function renderThreats(threats) {
   const tbody = document.getElementById("threatsBody");
+  const critCount = (threats || []).filter(t => String(t.severity || "").toLowerCase() === "critical").length;
+  const highCount = (threats || []).filter(t => String(t.severity || "").toLowerCase() === "high").length;
+  const critEl = document.getElementById("mThreatsCrit");
+  if (critEl) {
+    critEl.innerText = `${critCount} Critical | ${highCount} High`;
+  }
   if (!threats || threats.length === 0) {
     tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; color: var(--text-muted); padding: 2rem;">✅ No active threats detected. System is clean.</td></tr>`;
     return;
@@ -134,8 +140,14 @@ function renderThreats(threats) {
         <td><b>${t.numeric_score || 'N/A'}</b></td>
         <td><small style="color:var(--text-muted);">${escapeHtml(t.mitre_technique || 'N/A')}</small></td>
         <td>
-          <button class="btn btn-sm btn-danger" onclick="triggerPlaybook('${playbook}', '${t.target}', false, '${t.threat_id}')">
-            ⚡ Contain (${playbook})
+          <button
+            class="btn btn-sm btn-danger"
+            data-playbook="${escapeHtml(playbook)}"
+            data-target="${escapeHtml(t.target)}"
+            data-threat-id="${escapeHtml(t.threat_id)}"
+            onclick="triggerPlaybook(this.dataset.playbook, this.dataset.target, this.dataset.threatId)"
+          >
+            ⚡ Queue Containment (${escapeHtml(playbook)})
           </button>
         </td>
       </tr>
@@ -176,6 +188,11 @@ function createEventRowHtml(e) {
 
 function renderVulns(vulns) {
   const tbody = document.getElementById("vulnsBody");
+  const critVulns = (vulns || []).filter(v => String(v.severity || "").toLowerCase() === "critical").length;
+  const vulnsCritEl = document.getElementById("mVulnsCrit");
+  if (vulnsCritEl) {
+    vulnsCritEl.innerText = `${critVulns} Critical CVEs`;
+  }
   if (!vulns || vulns.length === 0) {
     tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color: var(--text-muted); padding: 2rem;">No vulnerabilities recorded. Click "Run Full Scan" to audit endpoint.</td></tr>`;
     return;
@@ -204,18 +221,18 @@ function renderPlaybooks(runs) {
   }
 
   tbody.innerHTML = runs.map(r => {
-    const isPending = r.status === "pending_approval";
-    const isExecuted = r.status === "executed";
+    const isPending = r.status === "pending_approval" || r.status === "pending_human_approval";
+    const isExecuted = r.status === "executed" || r.status === "executed_real";
     return `
       <tr>
         <td><small class="code-pill">${escapeHtml(r.run_id)}</small></td>
         <td><b>${escapeHtml(r.playbook_name)}</b></td>
         <td><span class="code-pill">${escapeHtml(r.target)}</span></td>
-        <td>${r.dry_run ? '<span style="color:#facc15;">Simulation</span>' : '<span style="color:#22c55e;">Live Real</span>'}</td>
+        <td><span style="color:#22c55e;">Operational</span></td>
         <td><span class="code-pill">${escapeHtml(r.status)}</span></td>
         <td>${escapeHtml(r.executed_by)}</td>
         <td>
-          ${isPending ? `<button class="btn btn-sm btn-primary" onclick="approvePlaybook('${r.run_id}')">✅ Approve</button>` : ''}
+          ${isPending ? `<button class="btn btn-sm btn-primary" onclick="approvePlaybook('${r.run_id}')">✅ Approve & Execute</button>` : ''}
           ${isExecuted && r.rollback_data?.action ? `<button class="btn btn-sm" onclick="rollbackPlaybook('${r.run_id}')">⏪ Rollback</button>` : ''}
         </td>
       </tr>
@@ -245,8 +262,8 @@ function renderDevices(devices) {
   }).join("");
 }
 
-async function triggerPlaybook(playbook, target, dryRun, threatId) {
-  if (!confirm(`Are you sure you want to execute containment playbook '${playbook}' for target '${target}'?`)) {
+async function triggerPlaybook(playbook, target, threatId) {
+  if (!confirm(`Are you sure you want to queue containment playbook '${playbook}' for target '${target}'?`)) {
     return;
   }
   try {
@@ -256,14 +273,15 @@ async function triggerPlaybook(playbook, target, dryRun, threatId) {
       body: JSON.stringify({
         playbook: playbook,
         target: target,
-        dry_run: dryRun,
+        dry_run: false,
         threat_id: threatId,
-        require_approval: false
+        require_approval: true
       })
     });
     const data = await res.json();
-    alert(`Playbook run status: ${data.status}`);
+    alert(`Playbook queued for operator approval: ${data.run_id}`);
     fetchFullState();
+    switchTab('playbooks');
   } catch (err) {
     alert("Playbook request failed: " + err);
   }
@@ -311,7 +329,10 @@ function switchTab(tabId) {
   document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
   document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
   document.getElementById(`tab-${tabId}`).classList.add("active");
-  event.target.classList.add("active");
+  const targetBtn = document.querySelector(`.tab-btn[onclick*="'${tabId}'"]`);
+  if (targetBtn) {
+    targetBtn.classList.add("active");
+  }
 }
 
 function clearEventFeed() {

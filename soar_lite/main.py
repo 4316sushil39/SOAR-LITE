@@ -1,6 +1,7 @@
 """FastAPI application for SOAR Lite with database, network containment, and live intelligence."""
 
 import asyncio
+import os
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +9,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from .agent import soar_agent
 from .api import api_router, ws_manager
 from .collectors import collector_manager
 from .config import settings
@@ -73,15 +75,24 @@ async def on_startup():
 
     # Initialize collectors and register local device in DB
     collector_manager.initialize()
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        collector_manager.start_all()
+        soar_agent.start(background=True)
+
+
+@app.on_event("shutdown")
+def on_shutdown():
+    """Ensure clean shutdown of all background collector threads and observers."""
+    soar_agent.stop()
+    collector_manager.stop_all()
 
 
 @app.get("/health", tags=["system"])
 def health() -> dict[str, Any]:
-    """Readiness, database connectivity, and execution mode endpoint."""
+    """Readiness, database connectivity, and operational mode endpoint."""
     db_info = db_service.get_status()
     return {
         "status": "ok",
-        "mode": settings.EXECUTION_MODE,
         "database": db_info.get("engine"),
         "database_connected": db_info.get("connected"),
         "network_containment": "active",
@@ -128,7 +139,7 @@ def list_actions(request: Request, pending_only: bool = False) -> list[Containme
 
 @app.get("/actions/{action_id}", response_model=ContainmentAction, tags=["actions"])
 def get_action(action_id: str, request: Request) -> ContainmentAction:
-    """Retrieve an action and its simulation/decision state."""
+    """Retrieve an action and its decision state."""
     try:
         return request.app.state.orchestrator.get_action(action_id)
     except ActionNotFoundError as exc:
@@ -137,7 +148,7 @@ def get_action(action_id: str, request: Request) -> ContainmentAction:
 
 @app.post("/actions/{action_id}/decision", response_model=ContainmentAction, tags=["approval"])
 def decide_action(action_id: str, decision: ApprovalDecision, request: Request) -> ContainmentAction:
-    """Approve (execute mock or real containment) or reject a pending action as a named human."""
+    """Approve (execute real containment) or reject a pending action as a named human."""
     orchestrator = request.app.state.orchestrator
     try:
         return orchestrator.decide(action_id, decision)
@@ -147,7 +158,6 @@ def decide_action(action_id: str, decision: ApprovalDecision, request: Request) 
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@app.post("/actions/{action_id}/rollback-simulation", response_model=ContainmentAction, tags=["rollback"])
 @app.post("/actions/{action_id}/rollback", response_model=ContainmentAction, tags=["rollback"])
 def rollback_action(
     action_id: str,
@@ -182,10 +192,7 @@ def live_threat_intel_lookup(payload: LiveThreatIntelRequest) -> dict[str, Any]:
 @app.post("/threats/device-scan", tags=["device-security"])
 def run_device_scan(payload: DeviceThreatScanRequest) -> dict[str, Any]:
     """Analyze real threats, vulnerabilities, firewall posture, and antiviruses on the endpoint."""
-    scan_result = device_collector.run_scan(
-        include_threat_emulation=payload.include_threat_emulation,
-        emulated_scenario=payload.emulated_scenario,
-    )
+    scan_result = device_collector.run_scan()
     return {
         "timestamp": scan_result.timestamp,
         "os_info": scan_result.os_info,
@@ -210,7 +217,6 @@ def run_device_scan(payload: DeviceThreatScanRequest) -> dict[str, Any]:
             }
             for f in scan_result.findings
         ],
-        "is_emulated": scan_result.is_emulated,
     }
 
 

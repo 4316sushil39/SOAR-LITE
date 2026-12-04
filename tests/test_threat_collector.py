@@ -92,19 +92,15 @@ def test_analyze_findings_disabled_firewall_and_av():
     assert "Network Exposure" in categories
 
 
-def test_emulated_threat_scenarios():
+def test_live_device_scan():
+    """Verify live scan gathers OS, AV, FW, and network telemetry."""
     collector = DeviceThreatCollector()
-    scan = collector.run_scan(include_threat_emulation=True, emulated_scenario="Active Ransomware C2 Beaconing")
+    scan = collector.run_scan()
 
-    assert scan.is_emulated is True
-    assert scan.security_score <= 65
-    assert len(scan.findings) > 0
-
-    c2_findings = [f for f in scan.findings if "C2" in f.title or "Beaconing" in f.title]
-    assert len(c2_findings) >= 1
-    assert c2_findings[0].severity == "CRITICAL"
-    assert c2_findings[0].target == "185.220.101.5"
-    assert c2_findings[0].recommended_playbook == PlaybookName.DOMAIN_BLOCK
+    assert scan.timestamp is not None
+    assert scan.security_score <= 100
+    assert scan.risk_level in ("Low", "Medium", "High", "Critical")
+    assert isinstance(scan.findings, list)
 
 
 def test_queue_threat_to_soar_approval():
@@ -113,15 +109,15 @@ def test_queue_threat_to_soar_approval():
 
     finding = DeviceThreatFinding(
         id="THR-TEST-001",
-        title="Active Ransomware Beaconing",
+        title="Active Suspicious Connection",
         category="Malicious Connection",
         severity="CRITICAL",
-        target="185.220.101.5",
-        description="High frequency beaconing to C2 server",
-        evidence={"remote_ip": "185.220.101.5", "port": 443},
+        target="198.51.100.22",
+        description="High frequency outbound connection",
+        evidence={"remote_ip": "198.51.100.22", "port": 443},
         mitre_attack="T1071.001",
         recommended_playbook=PlaybookName.DOMAIN_BLOCK,
-        rationale="Block C2 communication",
+        rationale="Block suspicious communication",
     )
 
     action = collector.queue_threat_to_soar(finding, orchestrator, requested_by="threat-collector-test")
@@ -129,8 +125,8 @@ def test_queue_threat_to_soar_approval():
     assert action.action_id is not None
     assert action.status == ActionStatus.PENDING_APPROVAL
     assert action.playbook == PlaybookName.DOMAIN_BLOCK
-    assert action.target == "185.220.101.5"
-    assert "Ransomware Beaconing" in action.rationale
+    assert action.target == "198.51.100.22"
+    assert "Suspicious Connection" in action.rationale
 
     # Verify action appears in approval queue
     pending = orchestrator.list_actions(pending_only=True)

@@ -21,6 +21,9 @@ from .config import settings
 logger = logging.getLogger(__name__)
 
 
+MANAGEMENT_PORTS = "22,80,443,8000,8501"
+
+
 class NetworkContainmentEngine:
     """Manages real-world network and identity containment operations."""
 
@@ -74,7 +77,21 @@ class NetworkContainmentEngine:
 
         if self.is_windows and settings.ENABLE_FIREWALL_BLOCK:
             try:
-                # Add inbound and outbound block rules in Windows Defender Firewall
+                # 1. Whitelist management ports first so operator is never locked out
+                mgmt_in = [
+                    "netsh", "advfirewall", "firewall", "add", "rule",
+                    f"name={rule_name}_ALLOW_MGMT_IN", "dir=in", "action=allow",
+                    "protocol=TCP", f"localport={MANAGEMENT_PORTS}", "enable=yes",
+                ]
+                mgmt_out = [
+                    "netsh", "advfirewall", "firewall", "add", "rule",
+                    f"name={rule_name}_ALLOW_MGMT_OUT", "dir=out", "action=allow",
+                    "protocol=TCP", f"remoteport={MANAGEMENT_PORTS}", "enable=yes",
+                ]
+                subprocess.run(mgmt_in, capture_output=True, text=True)
+                subprocess.run(mgmt_out, capture_output=True, text=True)
+
+                # 2. Add inbound and outbound block rules in Windows Defender Firewall
                 in_cmd = [
                     "netsh", "advfirewall", "firewall", "add", "rule",
                     f"name={rule_name}_IN", "dir=in", "action=block",
@@ -90,19 +107,23 @@ class NetworkContainmentEngine:
 
                 if res_in.returncode == 0 and res_out.returncode == 0:
                     applied = True
-                    actions_taken.append(f"Created Windows Firewall inbound and outbound block rules '{rule_name}'")
+                    actions_taken.append(f"Created Windows Firewall isolation rules '{rule_name}' (Management ports {MANAGEMENT_PORTS} whitelisted)")
                 else:
-                    details = f"Firewall command exit codes: in={res_in.returncode}, out={res_out.returncode}. (Run terminal as Admin for full OS firewall modification)"
-                    actions_taken.append("Attempted Windows Firewall rule creation (requires Administrator privileges for permanent rule)")
+                    details = f"Firewall command exit codes: in={res_in.returncode}, out={res_out.returncode}. (Requires Administrator privileges)"
+                    actions_taken.append("Attempted Windows Firewall rule creation (requires Administrator privileges)")
             except Exception as exc:
                 details = f"Firewall execution failed: {exc}"
         elif self.is_linux and settings.ENABLE_FIREWALL_BLOCK:
             try:
+                # Whitelist management ports on Linux
+                subprocess.run(["iptables", "-I", "INPUT", "-p", "tcp", "-m", "multiport", "--dports", "22,80,443,8000,8501", "-j", "ACCEPT"], capture_output=True, text=True)
+                subprocess.run(["iptables", "-I", "OUTPUT", "-p", "tcp", "-m", "multiport", "--sports", "22,80,443,8000,8501", "-j", "ACCEPT"], capture_output=True, text=True)
+
                 cmd = ["iptables", "-A", "OUTPUT", "-d", target, "-j", "DROP"]
                 res = subprocess.run(cmd, capture_output=True, text=True)
                 if res.returncode == 0:
                     applied = True
-                    actions_taken.append(f"Added iptables drop rule for {target}")
+                    actions_taken.append(f"Added iptables drop rule for {target} (Management ports whitelisted)")
                 else:
                     details = f"iptables returned {res.returncode}"
             except Exception as exc:
@@ -132,11 +153,15 @@ class NetworkContainmentEngine:
             try:
                 cmd_in = ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={rule_name}_IN"]
                 cmd_out = ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={rule_name}_OUT"]
+                cmd_mgmt_in = ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={rule_name}_ALLOW_MGMT_IN"]
+                cmd_mgmt_out = ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={rule_name}_ALLOW_MGMT_OUT"]
                 r1 = subprocess.run(cmd_in, capture_output=True, text=True)
                 r2 = subprocess.run(cmd_out, capture_output=True, text=True)
+                subprocess.run(cmd_mgmt_in, capture_output=True, text=True)
+                subprocess.run(cmd_mgmt_out, capture_output=True, text=True)
                 if r1.returncode == 0 or r2.returncode == 0:
                     removed = True
-                    actions_taken.append(f"Removed Windows Firewall rules for {rule_name}")
+                    actions_taken.append(f"Removed Windows Firewall rules for {rule_name} and management whitelist")
                 else:
                     actions_taken.append("Firewall rules clean (or not found)")
             except Exception as exc:

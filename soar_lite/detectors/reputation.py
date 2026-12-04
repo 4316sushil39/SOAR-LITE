@@ -11,38 +11,6 @@ from ..config import settings
 
 logger = logging.getLogger(__name__)
 
-# Known test IPs for simulated threats and offline testing
-KNOWN_TEST_IPS = {
-    "185.220.101.5": {
-        "is_malicious": True,
-        "abuse_score": 100,
-        "reports": 450,
-        "country": "DE",
-        "isp": "Tor Exit Node / Bulletproof Hosting",
-        "threat_type": "Command & Control (C2) / Tor Exit",
-        "source": "Known Test Indicator",
-    },
-    "198.51.100.77": {
-        "is_malicious": True,
-        "abuse_score": 85,
-        "reports": 128,
-        "country": "US",
-        "isp": "Test Malicious Subnet",
-        "threat_type": "SMB Worm / Port Scanner",
-        "source": "Known Test Indicator",
-    },
-    "203.0.113.42": {
-        "is_malicious": True,
-        "abuse_score": 90,
-        "reports": 210,
-        "country": "NL",
-        "isp": "Brute Force Scanner Infrastructure",
-        "threat_type": "RDP / SSH Credential Stuffing",
-        "source": "Known Test Indicator",
-    },
-}
-
-
 def is_private_ip(ip_str: str) -> bool:
     """Check whether an IP address is private, loopback, link-local, or reserved."""
     try:
@@ -77,14 +45,6 @@ class NetworkReputationService:
             res["cached"] = True
             return res
 
-        # Check known test signatures
-        if ip_clean in KNOWN_TEST_IPS:
-            info = dict(KNOWN_TEST_IPS[ip_clean])
-            info["ip"] = ip_clean
-            info["status"] = "malicious_found"
-            self._cache[ip_clean] = info
-            return info
-
         result: dict[str, Any] = {
             "ip": ip_clean,
             "is_malicious": False,
@@ -104,6 +64,8 @@ class NetworkReputationService:
                 result.update(res_abuse)
                 self._cache[ip_clean] = result
                 return result
+        else:
+            result["abuseipdb_status"] = "not_configured"
 
         # Query AlienVault OTX if API key is provided
         otx_key = settings.OTX_API_KEY
@@ -113,6 +75,11 @@ class NetworkReputationService:
                 result.update(res_otx)
                 self._cache[ip_clean] = result
                 return result
+        else:
+            result["otx_status"] = "not_configured"
+
+        if not abuse_key and not otx_key:
+            result["status"] = "not_configured"
 
         # Fallback to ip-api.com for basic ISP/Geo
         geo_info = self._query_ip_api(ip_clean)

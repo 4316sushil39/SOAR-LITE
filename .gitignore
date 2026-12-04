@@ -1,11 +1,31 @@
+# Python bytecode and caches
 __pycache__/
 *.py[cod]
+*$py.class
 .pytest_cache/
+
+# Virtual environments
 .venv/
 venv/
+env/
+
+# Environment and secrets
 .env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Databases and storage
 *.db
 *.sqlite
 *.sqlite3
+.soar_vuln_cache.json
 monitored_files/
 quarantine_vault/
+*.quarantined
+
+# IDE and OS
+.vscode/
+.idea/
+*.swp
+Thumbs.db

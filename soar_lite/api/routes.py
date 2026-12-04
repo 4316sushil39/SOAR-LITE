@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconn
 from pydantic import BaseModel
 
 from ..collectors import collector_manager
+from ..config import settings
 from ..database import db_service
 from ..models import (
     DeviceRecord,
@@ -21,6 +22,7 @@ from ..models import (
 from ..response import playbook_engine
 from ..scoring import device_scorer
 from ..vuln import vuln_scanner
+from ..agent import soar_agent
 from .websocket import ws_manager
 
 router = APIRouter()
@@ -29,7 +31,7 @@ router = APIRouter()
 class PlaybookTriggerRequest(BaseModel):
     playbook: str
     target: str
-    dry_run: bool = True
+    dry_run: bool = False
     threat_id: str | None = None
     require_approval: bool = True
 
@@ -37,7 +39,7 @@ class PlaybookTriggerRequest(BaseModel):
 @router.get("/api/status", tags=["dashboard"])
 def get_dashboard_status() -> dict[str, Any]:
     """Return consolidated telemetry, device health score, and counter metrics."""
-    device_id = socket.gethostname()
+    device_id = settings.get_device_id()
     eval_res = device_scorer.evaluate_device(device_id)
 
     threats = db_service.list_threats(device_id=device_id, status="active")
@@ -86,10 +88,10 @@ class IngestEventRequest(BaseModel):
 
 @router.post("/api/events", response_model=SecurityEventRecord, tags=["telemetry"])
 def ingest_telemetry_event(payload: IngestEventRequest) -> SecurityEventRecord:
-    """Ingest a live telemetry event from a local collector or demo threat simulator."""
+    """Ingest a live telemetry event from a local collector or SIEM sensor."""
     from ..detectors import rule_engine
 
-    device_id = payload.device_id or socket.gethostname()
+    device_id = payload.device_id or settings.get_device_id()
     event = SecurityEventRecord(
         event_id=f"evt-{uuid.uuid4().hex[:12]}",
         device_id=device_id,
@@ -134,7 +136,7 @@ def list_discovered_vulnerabilities(
 @router.post("/api/scan/vulnerabilities", tags=["vulnerabilities"])
 def trigger_vulnerability_scan() -> dict[str, Any]:
     """Execute live vulnerability scan across local software inventory and OS posture."""
-    device_id = socket.gethostname()
+    device_id = settings.get_device_id()
     findings = vuln_scanner.run_full_scan(device_id=device_id)
     eval_res = device_scorer.evaluate_device(device_id)
     return {
@@ -155,7 +157,7 @@ def list_playbook_history() -> list[PlaybookRunRecord]:
 @router.post("/api/playbooks/run", response_model=PlaybookRunRecord, tags=["playbooks"])
 def run_containment_playbook(payload: PlaybookTriggerRequest) -> PlaybookRunRecord:
     """Execute or queue a containment playbook."""
-    device_id = socket.gethostname()
+    device_id = settings.get_device_id()
     return playbook_engine.run_playbook(
         playbook=payload.playbook,
         target=payload.target,
@@ -181,13 +183,25 @@ def rollback_containment_playbook(run_id: str) -> dict[str, Any]:
     return playbook_engine.rollback(run_id=run_id)
 
 
+@router.get("/api/agent/status", tags=["agent"])
+def get_agent_status() -> dict[str, Any]:
+    """Return local endpoint cloud agent status, device API key, and heartbeat info."""
+    return soar_agent.get_status()
+
+
+@router.post("/api/agent/sync", tags=["agent"])
+def trigger_agent_sync() -> dict[str, Any]:
+    """Manually trigger immediate local telemetry sync to Supabase Cloud."""
+    return soar_agent.run_once()
+
+
 @router.websocket("/ws/live")
 async def websocket_live_stream(websocket: WebSocket) -> None:
     """WebSocket stream transmitting live telemetry events and threats to connected dashboards."""
     await ws_manager.connect(websocket)
     try:
         # Send initial status
-        device_id = socket.gethostname()
+        device_id = settings.get_device_id()
         eval_res = device_scorer.evaluate_device(device_id)
         await websocket.send_json({"type": "device_update", "data": eval_res})
 

@@ -110,12 +110,22 @@ class AntivirusCollector(BaseCollector):
         self._check_windows_threats()
 
     def _check_windows_threats(self) -> None:
-        """Query Get-MpThreatDetection for active or quarantined malware."""
+        """Query Windows Defender for genuinely active (unremediated) malware threats."""
         try:
             ps_cmd = (
-                "Get-MpThreatDetection -ErrorAction SilentlyContinue | "
-                "Select-Object -Property ThreatID, ThreatName, DomainUser, "
-                "InitialDetectionTime, Resources -First 5 | ConvertTo-Json"
+                "$active = @(Get-MpThreat -ErrorAction SilentlyContinue | Where-Object { $_.IsActive -eq $true }); "
+                "if ($active.Count -eq 0) { return }; "
+                "$map = @{}; foreach ($t in $active) { $map[$t.ThreatID] = $t }; "
+                "$dets = @(Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object { $map.ContainsKey($_.ThreatID) } | Select-Object -First 5); "
+                "$res = @(); "
+                "if ($dets.Count -gt 0) { "
+                "foreach ($d in $dets) { $t = $map[$d.ThreatID]; "
+                "$res += [PSCustomObject]@{ ThreatID = $d.ThreatID; ThreatName = $(if ($d.ThreatName) { $d.ThreatName } elseif ($t.ThreatName) { $t.ThreatName } else { \"Windows Defender Threat #$($d.ThreatID)\" }); "
+                "DomainUser = $d.DomainUser; InitialDetectionTime = $d.InitialDetectionTime; RemediationTime = $d.RemediationTime; ActionSuccess = $d.ActionSuccess; Resources = $d.Resources; IsActive = $true } } "
+                "} else { "
+                "foreach ($t in ($active | Select-Object -First 5)) { "
+                "$res += [PSCustomObject]@{ ThreatID = $t.ThreatID; ThreatName = $(if ($t.ThreatName) { $t.ThreatName } else { \"Windows Defender Threat #$($t.ThreatID)\" }); IsActive = $true; Resources = $t.Resources } } "
+                "}; $res | ConvertTo-Json"
             )
             res = subprocess.run(
                 ["powershell", "-NoProfile", "-Command", ps_cmd],
@@ -128,11 +138,17 @@ class AntivirusCollector(BaseCollector):
                 if isinstance(threats, dict):
                     threats = [threats]
                 for threat in threats:
+                    # Skip threats explicitly marked inactive or already remediated
+                    if threat.get("IsActive") is False:
+                        continue
+                    if threat.get("ActionSuccess") is True and threat.get("RemediationTime"):
+                        continue
+
                     t_id = str(threat.get("ThreatID", ""))
                     if t_id and t_id not in self._seen_threat_ids:
                         self._seen_threat_ids.add(t_id)
-                        t_name = threat.get("ThreatName", "Malware.Generic")
-                        resources = threat.get("Resources", [])
+                        t_name = threat.get("ThreatName") or f"Windows Defender Threat #{t_id}"
+                        resources = threat.get("Resources") or []
                         self.emit_event(
                             source="antivirus",
                             event_type="malware_detected",
@@ -141,12 +157,13 @@ class AntivirusCollector(BaseCollector):
                                 "threat_id": t_id,
                                 "threat_name": t_name,
                                 "resources": resources,
+                                "file_path": resources[0] if resources else None,
                                 "user": threat.get("DomainUser"),
                                 "detection_time": threat.get("InitialDetectionTime"),
                             },
                         )
         except Exception as exc:
-            logger.debug("Failed querying Get-MpThreatDetection: %s", exc)
+            logger.debug("Failed querying Windows Defender threats: %s", exc)
 
     def _collect_linux(self) -> None:
         """Inspect ClamAV daemon and clamav log on Linux."""

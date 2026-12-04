@@ -32,8 +32,8 @@ def print_startup_banner(host: str, port: int) -> None:
   {GREEN}●{RESET} {BOLD}Live SOC Dashboard:{RESET}       http://{host}:{port}/
   {GREEN}●{RESET} {BOLD}Interactive API Docs:{RESET}     http://{host}:{port}/docs
   {GREEN}●{RESET} {BOLD}WebSocket Live Stream:{RESET}    ws://{host}:{port}/ws/live
-  {GREEN}●{RESET} {BOLD}Streamlit Alternate GUI:{RESET}  Run 'streamlit run streamlit_app.py'
-  {GREEN}●{RESET} {BOLD}Threat Simulator Demo:{RESET}    Run 'python scripts/demo_threat_simulator.py'
+  {GREEN}●{RESET} {BOLD}Local Cloud Agent:{RESET}        Active (Syncing to Supabase Cloud)
+  {GREEN}●{RESET} {BOLD}Streamlit Fleet View:{RESET}     Run 'streamlit run streamlit_app.py'
 ----------------------------------------------------------------------
   {YELLOW}Press Ctrl+C to stop the orchestrator cleanly.{RESET}
 ======================================================================
@@ -41,6 +41,16 @@ def print_startup_banner(host: str, port: int) -> None:
 
 
 def main() -> None:
+    import argparse
+    parser = argparse.ArgumentParser(description="SOAR-LITE Orchestrator and Agent")
+    parser.add_argument("--agent-only", action="store_true", help="Run only the local telemetry cloud agent")
+    args, unknown = parser.parse_known_args()
+
+    if args.agent_only:
+        from scripts.run_agent import main as run_agent_main
+        run_agent_main()
+        return
+
     import uvicorn
     from soar_lite.config import settings
 

@@ -51,18 +51,12 @@ class Orchestrator:
             pass
 
     def create_action(self, request: ActionRequest) -> ContainmentAction:
-        """Run impact simulation and queue action for human approval."""
+        """Run impact analysis and queue action for human approval."""
         with self._lock:
             now = datetime.now(timezone.utc)
             action_id = str(uuid4())
             impact = simulate_impact(request.playbook, request.target)
-            
-            # Determine execution mode: request override > global settings > default simulation
-            is_test = bool(os.getenv("PYTEST_CURRENT_TEST"))
-            if is_test:
-                mode = request.mode if request.mode in ("real", "simulation") else "simulation"
-            else:
-                mode = request.mode if request.mode in ("real", "simulation") else settings.EXECUTION_MODE
+            mode = "real"
 
             action = ContainmentAction(
                 action_id=action_id,
@@ -91,7 +85,7 @@ class Orchestrator:
             )
             self.audit.record(
                 action_id,
-                "dry_run_completed",
+                "impact_analysis_completed",
                 "system",
                 impact.model_dump(mode="json"),
             )
@@ -113,7 +107,7 @@ class Orchestrator:
             return action
 
     def decide(self, action_id: str, decision: ApprovalDecision) -> ContainmentAction:
-        """Record human decision. If approved in 'real' mode, execute real containment."""
+        """Record human decision. If approved, execute real containment action."""
         with self._lock:
             action = self._get_action(action_id)
             self._require_status(action, [ActionStatus.PENDING_APPROVAL])
@@ -130,47 +124,33 @@ class Orchestrator:
                     {"reason": decision.reason, "risk": action.impact_simulation.risk.value, "mode": action.mode},
                 )
 
-                if action.mode == "real":
-                    # Execute real-world network / identity containment!
-                    exec_result: dict[str, Any] = {}
-                    if action.playbook == PlaybookName.HOST_ISOLATION:
-                        exec_result = containment_engine.execute_host_isolation(action.target)
-                    elif action.playbook == PlaybookName.DOMAIN_BLOCK:
-                        exec_result = containment_engine.execute_domain_block(action.target)
-                    elif action.playbook == PlaybookName.SESSION_REVOCATION:
-                        exec_result = containment_engine.execute_session_revocation(action.target)
+                # Execute real-world endpoint / network containment
+                exec_result: dict[str, Any] = {}
+                if action.playbook == PlaybookName.HOST_ISOLATION:
+                    exec_result = containment_engine.execute_host_isolation(action.target)
+                elif action.playbook == PlaybookName.DOMAIN_BLOCK:
+                    exec_result = containment_engine.execute_domain_block(action.target)
+                elif action.playbook == PlaybookName.SESSION_REVOCATION:
+                    exec_result = containment_engine.execute_session_revocation(action.target)
+                elif action.playbook in (PlaybookName.KILL_PROCESS, PlaybookName.BLOCK_IP, PlaybookName.QUARANTINE_FILE, PlaybookName.DISABLE_ACCOUNT):
+                    exec_result = playbook_engine._dispatch_action(action.playbook, action.target, params={})
 
-                    action.execution_result = exec_result
-                    action.status = ActionStatus.EXECUTED_REAL
-                    
-                    self.audit.record(
-                        action_id,
-                        "real_containment_execution",
-                        "system",
-                        exec_result,
+                action.execution_result = exec_result
+                action.status = ActionStatus.EXECUTED_REAL
+                
+                self.audit.record(
+                    action_id,
+                    "real_containment_execution",
+                    "system",
+                    exec_result,
+                )
+                if self.persistent:
+                    dispatcher.send_alert(
+                        "real_containment_executed",
+                        action,
+                        f"REAL CONTAINMENT executed for {action.target}. Status: {exec_result.get('status')}",
+                        extra=exec_result,
                     )
-                    if self.persistent:
-                        dispatcher.send_alert(
-                            "real_containment_executed",
-                            action,
-                            f"REAL CONTAINMENT executed for {action.target}. Status: {exec_result.get('status')}",
-                            extra=exec_result,
-                        )
-                else:
-                    # In simulation mode: mark mock executed
-                    action.status = ActionStatus.EXECUTED
-                    self.audit.record(
-                        action_id,
-                        "mock_execution",
-                        "system",
-                        {"playbook": action.playbook.value, "target": action.target, "real_world_effect": False},
-                    )
-                    if self.persistent:
-                        dispatcher.send_alert(
-                            "mock_execution",
-                            action,
-                            f"Simulated execution recorded for {action.target} (no external infrastructure changed).",
-                        )
             else:
                 action.status = ActionStatus.REJECTED
                 self.audit.record(
@@ -192,44 +172,37 @@ class Orchestrator:
             return action
 
     def simulate_rollback(self, action_id: str, requested_by: str) -> ContainmentAction:
-        """Rollback executed action. If mode was 'real', executes real rollback; else simulates."""
+        """Rollback executed action by reversing real containment modifications."""
         with self._lock:
             action = self._get_action(action_id)
             self._require_status(action, [ActionStatus.EXECUTED, ActionStatus.EXECUTED_REAL])
             now = datetime.now(timezone.utc)
 
-            if action.mode == "real":
-                # Execute real network / identity rollback
-                rollback_res: dict[str, Any] = {}
-                if action.playbook == PlaybookName.HOST_ISOLATION:
-                    rollback_res = containment_engine.rollback_host_isolation(action.target, action.execution_result)
-                elif action.playbook == PlaybookName.DOMAIN_BLOCK:
-                    rollback_res = containment_engine.rollback_domain_block(action.target, action.execution_result)
-                elif action.playbook == PlaybookName.SESSION_REVOCATION:
-                    rollback_res = containment_engine.rollback_session_revocation(action.target, action.execution_result)
+            # Execute real network / identity rollback
+            rollback_res: dict[str, Any] = {}
+            if action.playbook == PlaybookName.HOST_ISOLATION:
+                rollback_res = containment_engine.rollback_host_isolation(action.target, action.execution_result)
+            elif action.playbook == PlaybookName.DOMAIN_BLOCK:
+                rollback_res = containment_engine.rollback_domain_block(action.target, action.execution_result)
+            elif action.playbook == PlaybookName.SESSION_REVOCATION:
+                rollback_res = containment_engine.rollback_session_revocation(action.target, action.execution_result)
+            elif action.playbook in (PlaybookName.BLOCK_IP, PlaybookName.QUARANTINE_FILE, PlaybookName.DISABLE_ACCOUNT):
+                rollback_data = action.execution_result.get("rollback_data", {}) if action.execution_result else {}
+                if rollback_data:
+                    from .response.rollback import rollback_engine
+                    rollback_res = rollback_engine.rollback(rollback_data)
 
-                action.rollback_simulation = rollback_res
-                action.status = ActionStatus.ROLLBACK_COMPLETED
-                action.updated_at = now
-                self.audit.record(action_id, "real_rollback_executed", requested_by, rollback_res)
-                if self.persistent:
-                    dispatcher.send_alert(
-                        "real_rollback_executed",
-                        action,
-                        f"Real network containment rolled back for {action.target}.",
-                        extra=rollback_res,
-                    )
-            else:
-                result: dict[str, Any] = {
-                    "simulated": True,
-                    "would_reverse": f"Mock {action.playbook.value} for '{action.target}'",
-                    "external_system_changed": False,
-                    "note": "No real containment or rollback operation was performed.",
-                }
-                action.rollback_simulation = result
-                action.status = ActionStatus.ROLLBACK_SIMULATED
-                action.updated_at = now
-                self.audit.record(action_id, "rollback_simulation", requested_by, result)
+            action.rollback_simulation = rollback_res
+            action.status = ActionStatus.ROLLBACK_COMPLETED
+            action.updated_at = now
+            self.audit.record(action_id, "real_rollback_executed", requested_by, rollback_res)
+            if self.persistent:
+                dispatcher.send_alert(
+                    "real_rollback_executed",
+                    action,
+                    f"Real network containment rolled back for {action.target}.",
+                    extra=rollback_res,
+                )
 
             if self.persistent:
                 db_service.save_action(action)

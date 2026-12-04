@@ -22,7 +22,7 @@ class CollectorManager:
     """Orchestrates initialization, background execution, and graceful shutdown of collectors."""
 
     def __init__(self) -> None:
-        self.device_id = socket.gethostname()
+        self.device_id = settings.get_device_id()
         self.collectors: dict[str, BaseCollector] = {}
         self._callbacks: list[Callable[[SecurityEventRecord], None]] = []
         self._initialized = False
@@ -89,21 +89,26 @@ class CollectorManager:
             except Exception:
                 pass
 
+            existing = db_service.get_device(self.device_id)
             now = datetime.now(timezone.utc)
+            merged_meta = dict(existing.metadata) if existing and existing.metadata else {}
+            merged_meta.update({
+                "machine": platform.machine(),
+                "python_version": platform.python_version(),
+                "api_key": settings.get_device_api_key(),
+            })
             dev = DeviceRecord(
                 device_id=self.device_id,
                 hostname=socket.gethostname(),
                 ip_address=ip,
+                mac_address=existing.mac_address if existing else "",
                 os_type=platform.system().lower(),
                 os_version=f"{platform.system()} {platform.release()} ({platform.version()})",
-                status=DeviceStatus.ONLINE,
-                risk_score=0,
+                status=existing.status if existing else DeviceStatus.ONLINE,
+                risk_score=existing.risk_score if existing else 0,
                 last_seen=now,
-                created_at=now,
-                metadata={
-                    "machine": platform.machine(),
-                    "python_version": platform.python_version(),
-                },
+                created_at=existing.created_at if existing else now,
+                metadata=merged_meta,
             )
             db_service.save_device(dev)
         except Exception as exc:

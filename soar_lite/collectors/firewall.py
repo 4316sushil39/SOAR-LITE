@@ -147,6 +147,10 @@ class FirewallCollector(BaseCollector):
                                 "raw": line.strip(),
                             },
                         )
+        except PermissionError:
+            if not getattr(self, "_admin_warned_drop_log", False):
+                logger.warning("[FirewallCollector] Administrator privileges required to read firewall drop logs at %s.", fw_log_path)
+                self._admin_warned_drop_log = True
         except Exception as exc:
             logger.debug("Failed reading firewall drop log: %s", exc)
 

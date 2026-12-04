@@ -48,26 +48,38 @@ def test_version_parsing_and_vulnerability_comparison():
     assert is_version_vulnerable("8.4.0", "8.4.0") is False
 
 
-def test_vulnerability_matcher_curated_cve():
-    """Test matching software against offline curated CVE definitions."""
+def test_vulnerability_matcher_osv_api():
+    """Test matching software against OSV vulnerability API with caching."""
     matcher = VulnerabilityMatcher()
 
-    # 1. Vulnerable curl
-    vulns = matcher.match_software("curl", "7.88.1", device_id="dev-test")
-    assert len(vulns) >= 1
-    cve = next((v for v in vulns if v.cve_id == "CVE-2023-38545"), None)
-    assert cve is not None
-    assert cve.cvss_score == 9.8
-    assert cve.severity == ThreatSeverity.CRITICAL
+    mock_osv_res = [
+        {
+            "vuln_id": "vuln-test-01",
+            "device_id": "dev-test",
+            "cve_id": "CVE-2023-38545",
+            "title": "CVE-2023-38545: SOCKS5 Heap Buffer Overflow",
+            "software_name": "curl",
+            "installed_version": "7.88.1",
+            "fixed_version": "8.4.0",
+            "cvss_score": 9.8,
+            "severity": "critical",
+            "description": "Buffer overflow in curl",
+            "status": "open",
+            "detected_at": "2026-11-18T00:00:00+00:00",
+        }
+    ]
 
-    # 2. Patched curl
-    vulns_patched = matcher.match_software("curl", "8.4.0", device_id="dev-test")
-    assert not any(v.cve_id == "CVE-2023-38545" for v in vulns_patched)
+    with patch.object(matcher, "_query_osv_api", return_value=mock_osv_res):
+        vulns = matcher.match_software("curl", "7.88.1", device_id="dev-test")
+        assert len(vulns) >= 1
+        assert vulns[0].cve_id == "CVE-2023-38545"
+        assert vulns[0].cvss_score == 9.8
+        assert vulns[0].severity == ThreatSeverity.CRITICAL
 
-    # 3. Vulnerable Notepad++
-    vulns_npp = matcher.match_software("Notepad++ (64-bit x64)", "8.5.6", device_id="dev-test")
-    assert len(vulns_npp) >= 1
-    assert any(v.cve_id == "CVE-2023-40031" for v in vulns_npp)
+    # Test cache hit
+    vulns_cached = matcher.match_software("curl", "7.88.1", device_id="dev-test")
+    assert len(vulns_cached) == 1
+    assert vulns_cached[0].cve_id == "CVE-2023-38545"
 
 
 def test_system_posture_risky_ports():
@@ -116,6 +128,9 @@ def test_system_posture_firewall_and_patches():
 
 def test_vulnerability_scanner_full_orchestration(isolated_db):
     """Test full scanner execution saving vulnerabilities to database."""
+    from soar_lite.models import VulnerabilityRecord
+    from datetime import datetime, timezone
+
     scanner = VulnerabilityScanner()
 
     mock_apps = [
@@ -123,7 +138,39 @@ def test_vulnerability_scanner_full_orchestration(isolated_db):
         {"name": "PuTTY release 0.78", "version": "0.78.0", "publisher": "Simon Tatham"},
     ]
 
+    mock_vuln_records = [
+        VulnerabilityRecord(
+            vuln_id="vuln-wr-1",
+            device_id="dev-test-scan",
+            cve_id="CVE-2023-38831",
+            title="WinRAR Code Execution",
+            software_name="WinRAR",
+            installed_version="6.11.0",
+            fixed_version="6.23.0",
+            cvss_score=7.8,
+            severity=ThreatSeverity.HIGH,
+            description="Vulnerability in WinRAR",
+            status="open",
+            detected_at=datetime.now(timezone.utc),
+        ),
+        VulnerabilityRecord(
+            vuln_id="vuln-pt-1",
+            device_id="dev-test-scan",
+            cve_id="CVE-2024-31497",
+            title="PuTTY ECDSA Recovery",
+            software_name="PuTTY",
+            installed_version="0.78.0",
+            fixed_version="0.81.0",
+            cvss_score=8.1,
+            severity=ThreatSeverity.HIGH,
+            description="Vulnerability in PuTTY",
+            status="open",
+            detected_at=datetime.now(timezone.utc),
+        ),
+    ]
+
     with patch.object(software_inventory, "get_installed_software", return_value=mock_apps), \
+         patch.object(vuln_matcher, "match_software", side_effect=[[mock_vuln_records[0]], [mock_vuln_records[1]]]), \
          patch.object(posture_auditor, "audit_all", return_value=[]):
         vulns = scanner.run_full_scan("dev-test-scan")
 
@@ -135,3 +182,47 @@ def test_vulnerability_scanner_full_orchestration(isolated_db):
     # Verify persistence in database
     db_vulns = isolated_db.list_vulnerabilities(device_id="dev-test-scan")
     assert len(db_vulns) >= 2
+
+
+def test_vulnerability_matcher_filters_linux_advisories_and_generic_mismatches():
+    """Verify Windows CVE matching ignores Linux distro advisories and unrelated vendor hits."""
+    from soar_lite.vuln.nvd_matcher import normalize_app_query
+
+    matcher = VulnerabilityMatcher()
+    matcher.is_windows = True
+
+    # Generic MS redistributables / KB updates should be skipped safely
+    q_skip, _, _, _ = normalize_app_query("Microsoft Visual C++ v14 Redistributable (x64)", "14.51.36247.0")
+    assert q_skip is None
+
+    # Oracle VirtualBox should map to oracle:virtualbox CPE, never bare 'oracle'
+    q_vb, _, tokens_vb, cpe_vb = normalize_app_query("Oracle VirtualBox 7.2.4", "7.2.4")
+    assert q_vb == "virtualbox"
+    assert "virtualbox" in tokens_vb
+    assert cpe_vb == ("oracle", "virtualbox")
+
+    # Linux distro / npm advisories from OSV must be excluded on Windows
+    for bad_vuln in (
+        {"id": "ALSA-2025:16046", "summary": "Moderate: mysql:8.4", "affected": [{"package": {"name": "mysql", "ecosystem": "AlmaLinux:9"}}]},
+        {"id": "CLSA-2026-177305", "summary": "mysql update", "affected": [{"package": {"name": "mysql", "ecosystem": "CloudLinux:9"}}]},
+        {"id": "BELL-CVE-2024-52005", "summary": "git advisory", "affected": [{"package": {"name": "git", "ecosystem": "BellSoft"}}]},
+        {"id": "RUSTSEC-2021-0034", "summary": "office crate unmaintained", "affected": [{"package": {"name": "office", "ecosystem": "crates.io"}}]},
+        {"id": "MAL-2025-27668", "summary": "Malicious code in node.js (npm)", "affected": [{"package": {"name": "node.js", "ecosystem": "npm"}}]},
+    ):
+        assert matcher._is_osv_vuln_applicable(bad_vuln, "mysql", ["mysql"]) is False
+
+    # WordPress plugin CVE must be skipped for Windows desktop Postman app
+    wp_cve = {
+        "id": "CVE-2017-18603",
+        "descriptions": [{"value": "The postman-smtp plugin for WordPress has XSS."}],
+        "configurations": [],
+    }
+    assert matcher._is_nvd_cve_applicable(wp_cve, "12.20.1", ["postman"]) is False
+
+    # Unrelated Oracle NVD CVE must fail token check
+    unrelated_cve = {
+        "id": "CVE-2018-2570",
+        "descriptions": [{"value": "Vulnerability in Oracle Communications Unified Inventory Management."}],
+        "configurations": [],
+    }
+    assert matcher._is_nvd_cve_applicable(unrelated_cve, "7.2.4", ["virtualbox"]) is False

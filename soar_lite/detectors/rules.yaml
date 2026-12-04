@@ -73,7 +73,7 @@ rules:
     numeric_score: 7.5
     category: "Network Exposure"
     mitre: "T1021 - Remote Services"
-    title_template: "High-Risk Service Exposed to Network: {payload[service]} (Port {payload[port]})"
+    title_template: "High-Risk Service Exposed: {payload[service]} (Port {payload[port]})"
     recommended_playbook: "host_isolation"
     rationale: "Dangerous service listening on public interfaces without network boundary protection."
 

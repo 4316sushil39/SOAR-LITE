@@ -1,4 +1,4 @@
-"""Playbook orchestration engine enforcing dry-run simulations and human approval gates."""
+"""Playbook orchestration engine enforcing mandatory operator approval gates and real OS containment."""
 
 import logging
 from datetime import datetime, timezone
@@ -32,12 +32,7 @@ class PlaybookEngine:
     """Orchestrates automated containment playbooks with mandatory human approval for destructive operations."""
 
     def __init__(self) -> None:
-        self.default_dry_run = True
-        try:
-            cfg = settings.YAML_CONFIG.get("response", {})
-            self.default_dry_run = bool(cfg.get("dry_run_default", True))
-        except Exception:
-            pass
+        pass
 
     def run_playbook(
         self,
@@ -50,7 +45,7 @@ class PlaybookEngine:
         threat_id: str | None = None,
         device_id: str | None = None,
     ) -> PlaybookRunRecord:
-        """Run or queue a response playbook."""
+        """Run or queue a real response playbook."""
         params = parameters or {}
         if threat_id:
             params["threat_id"] = threat_id
@@ -59,12 +54,11 @@ class PlaybookEngine:
 
         # Normalize playbook name
         pb_enum = PlaybookName(playbook) if isinstance(playbook, str) else playbook
-        is_dry = self.default_dry_run if dry_run is None else dry_run
 
         run_id = f"run-{uuid4().hex[:8]}"
         now = datetime.now(timezone.utc)
 
-        # Destructive actions requiring human approval in live mode
+        # Destructive actions requiring human approval in live operational mode
         destructive_playbooks = {
             PlaybookName.KILL_PROCESS,
             PlaybookName.BLOCK_IP,
@@ -79,7 +73,7 @@ class PlaybookEngine:
         except Exception:
             pass
 
-        needs_confirmation = (require_approval if require_approval is not None else cfg_req) and (not is_dry) and (pb_enum in destructive_playbooks)
+        needs_confirmation = (require_approval if require_approval is not None else cfg_req) and (pb_enum in destructive_playbooks)
 
         if needs_confirmation:
             impact = simulate_impact(pb_enum, target)
@@ -89,7 +83,7 @@ class PlaybookEngine:
                 target=target,
                 parameters=params,
                 status=PlaybookRunStatus.PENDING_APPROVAL,
-                dry_run=is_dry,
+                dry_run=False,
                 executed_by=executed_by,
                 execution_result={
                     "pending_message": f"Action requires human approval before live execution on '{target}'.",
@@ -102,10 +96,10 @@ class PlaybookEngine:
             logger.info("Queued playbook '%s' (Run ID: %s) for human approval.", pb_enum.value, run_id)
             return record
 
-        # Execute immediately (dry-run simulation or approved live run)
-        exec_res = self._dispatch_action(pb_enum, target, dry_run=is_dry, params=params)
+        # Execute live real containment
+        exec_res = self._dispatch_action(pb_enum, target, params=params)
         rollback_data = exec_res.get("rollback_data", {})
-        status = PlaybookRunStatus.EXECUTED if exec_res.get("status") in ("executed", "simulated") else PlaybookRunStatus.FAILED
+        status = PlaybookRunStatus.EXECUTED if exec_res.get("status") == "executed" else PlaybookRunStatus.FAILED
 
         record = PlaybookRunRecord(
             run_id=run_id,
@@ -113,7 +107,7 @@ class PlaybookEngine:
             target=target,
             parameters=params,
             status=status,
-            dry_run=is_dry,
+            dry_run=False,
             executed_by=executed_by,
             execution_result=exec_res,
             rollback_data=rollback_data,
@@ -122,7 +116,7 @@ class PlaybookEngine:
         )
         db_service.save_playbook_run(record)
 
-        # If linked to an active threat and successfully executed (or simulated), update threat status
+        # If linked to an active threat and successfully executed, update threat status
         if threat_id and status is PlaybookRunStatus.EXECUTED:
             try:
                 db_service.update_threat_status(threat_id, ThreatStatus.CONTAINED)
@@ -143,7 +137,7 @@ class PlaybookEngine:
             raise ValueError(f"Playbook run '{run_id}' is not awaiting approval (status: {record.status.value}).")
 
         pb_enum = PlaybookName(record.playbook_name)
-        exec_res = self._dispatch_action(pb_enum, record.target, dry_run=False, params=record.parameters)
+        exec_res = self._dispatch_action(pb_enum, record.target, params=record.parameters)
         rollback_data = exec_res.get("rollback_data", {})
         status = PlaybookRunStatus.EXECUTED if exec_res.get("status") == "executed" else PlaybookRunStatus.FAILED
 
@@ -187,21 +181,21 @@ class PlaybookEngine:
         self,
         playbook: PlaybookName,
         target: str,
-        dry_run: bool,
-        params: dict[str, Any],
+        params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Route playbook call to specific handler."""
+        """Route playbook call to real containment action handler."""
+        p = params or {}
         if playbook == PlaybookName.KILL_PROCESS:
-            return execute_kill_process(target, dry_run=dry_run)
+            return execute_kill_process(target)
         elif playbook == PlaybookName.BLOCK_IP:
-            return execute_block_ip(target, dry_run=dry_run)
+            return execute_block_ip(target)
         elif playbook == PlaybookName.QUARANTINE_FILE:
-            return execute_quarantine_file(target, dry_run=dry_run, vault_dir=params.get("vault_dir"))
+            return execute_quarantine_file(target, vault_dir=p.get("vault_dir"))
         elif playbook == PlaybookName.DISABLE_ACCOUNT:
-            return execute_disable_account(target, dry_run=dry_run)
+            return execute_disable_account(target)
         elif playbook == PlaybookName.HOST_ISOLATION:
-            return execute_host_isolation(target, dry_run=dry_run)
-        return {"status": "executed", "action": playbook.value, "target": target, "dry_run": dry_run}
+            return execute_host_isolation(target)
+        return {"status": "executed", "action": playbook.value, "target": target}
 
 
 playbook_engine = PlaybookEngine()

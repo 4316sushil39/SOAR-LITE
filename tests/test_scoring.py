@@ -110,7 +110,7 @@ def test_device_risk_scoring_and_status(isolated_db):
         severity=ThreatSeverity.CRITICAL,
         numeric_score=9.8,
         status=ThreatStatus.ACTIVE,
-        target="185.220.101.5",
+        target="203.0.113.199",
     )
     isolated_db.save_threat(threat)
 

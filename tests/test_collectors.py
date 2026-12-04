@@ -93,6 +93,19 @@ def test_antivirus_collector_detections(isolated_db):
     assert malware_evts[0].raw_payload["threat_name"] == "Trojan:Win32/Wacatac.B!ml"
     assert malware_evts[0].severity == ThreatSeverity.CRITICAL
 
+    # 3. Already-remediated or inactive threats must be skipped
+    remediated_json = (
+        '[{"ThreatID": "112233", "ThreatName": null, "IsActive": false, '
+        '"ActionSuccess": true, "RemediationTime": "/Date(1795252426501)/"}]'
+    )
+    with patch("subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(returncode=0, stdout=remediated_json)
+        collector._check_windows_threats()
+
+    events_after = isolated_db.list_events()
+    malware_evts_after = [e for e in events_after if e.event_type == "malware_detected"]
+    assert len(malware_evts_after) == 1
+
 
 def test_firewall_collector_disabled_profile(isolated_db):
     """Test FirewallCollector emits event when a profile is turned off."""

@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
+from ..config import settings
 from ..models import ThreatSeverity, VulnerabilityRecord
 
 logger = logging.getLogger(__name__)
@@ -75,7 +76,7 @@ class SystemPostureAuditor:
 
     def audit_all(self, device_id: str | None = None) -> list[VulnerabilityRecord]:
         """Run complete posture audit for OS patches, risky ports, and security configurations."""
-        device_id = device_id or socket.gethostname()
+        device_id = device_id or settings.get_device_id()
         findings: list[VulnerabilityRecord] = []
 
         findings.extend(self.check_os_patches(device_id))
@@ -228,7 +229,7 @@ class SystemPostureAuditor:
             # 2. Check Windows Firewall
             try:
                 res = subprocess.run(["netsh", "advfirewall", "show", "allprofiles", "state"], capture_output=True, text=True, timeout=4)
-                if res.returncode == 0 and "State                  OFF" in res.stdout:
+                if res.returncode == 0 and re.search(r"State\s+OFF", res.stdout, re.IGNORECASE):
                     findings.append(
                         VulnerabilityRecord(
                             vuln_id=f"vuln-{uuid4().hex[:8]}",

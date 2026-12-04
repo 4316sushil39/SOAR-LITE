@@ -141,14 +141,19 @@ class RuleEngine:
         except Exception:
             title = rule.get("name", "Security Threat")
 
-        # Determine target resource
-        target = (
-            str(payload.get("file_path"))
-            or str(payload.get("remote_ip"))
-            or str(payload.get("port"))
-            or str(payload.get("process_name"))
+        # Determine target resource without converting None into literal "None"
+        resources = payload.get("resources")
+        first_resource = resources[0] if isinstance(resources, list) and resources else None
+        raw_target = (
+            payload.get("file_path")
+            or payload.get("remote_ip")
+            or payload.get("local_address")
+            or payload.get("port")
+            or payload.get("process_name")
+            or first_resource
             or event.device_id
         )
+        target = str(raw_target)
 
         evidence = {
             "rule_id": rule.get("id"),

@@ -166,6 +166,7 @@ class SystemCollector(BaseCollector):
 
                                 # If high risk port is publicly bound and newly discovered
                                 if port in HIGH_RISK_PORTS and is_public_bind and port not in self._known_ports:
+                                    self._known_ports.add(port)
                                     svc_name = HIGH_RISK_PORTS[port]
                                     sev = ThreatSeverity.CRITICAL if port in (23, 445, 3389) else ThreatSeverity.HIGH
                                     self.emit_event(
@@ -175,7 +176,7 @@ class SystemCollector(BaseCollector):
                                         payload={
                                             "port": port,
                                             "service": svc_name,
-                                            "local_address": local_addr,
+                                            "local_address": f"0.0.0.0:{port}",
                                             "pid": pid,
                                             "message": f"High-risk service {svc_name} (Port {port}) is exposed on all network interfaces!",
                                         },
@@ -249,6 +250,12 @@ class SystemCollector(BaseCollector):
                             "message": f"{len(events)} failed logon attempt(s) detected (Event ID 4625).",
                         },
                     )
+            elif res.returncode != 0:
+                err_text = (res.stderr or "").lower()
+                if any(w in err_text for w in ["unauthorized", "permission", "access is denied", "loginfo"]):
+                    if not getattr(self, "_admin_warned_4625", False):
+                        logger.warning("[SystemCollector] Administrator privileges required to audit Windows Security Event Log (Event ID 4625 / failed logons). Run as Administrator for full auth telemetry.")
+                        self._admin_warned_4625 = True
         except Exception as exc:
             logger.debug("Failed checking Event 4625: %s", exc)
 

@@ -27,7 +27,7 @@ class BaseCollector(threading.Thread):
         super().__init__(name=f"Collector-{name}", daemon=True)
         self.collector_name = name
         self.interval_seconds = interval_seconds
-        self.device_id = device_id or socket.gethostname()
+        self.device_id = device_id or settings.get_device_id()
         self.enabled = enabled
         self._stop_event = threading.Event()
         self.last_run: datetime | None = None
